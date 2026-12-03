@@ -56,6 +56,8 @@ import {
   School,
   SubjectItem,
   TimetableSlot,
+  TeacherAttendanceEntry,
+  TeacherSalary,
   UserAccount,
   UserRole,
 } from '../types';
@@ -179,6 +181,8 @@ interface SchoolContextValue {
   subjects: SubjectItem[];
   timetable: TimetableSlot[];
   attendance: AttendanceEntry[];
+  teacherAttendance: TeacherAttendanceEntry[];
+  salaries: TeacherSalary[];
   homework: HomeworkItem[];
   exams: ExamItem[];
   marks: ExamMark[];
@@ -235,6 +239,9 @@ interface SchoolContextValue {
   ) => Promise<{ ok: boolean; authority?: string; error?: string }>;
   approvePasswordReset: (requestId: string) => Promise<{ userId: string; newPassword: string } | null>;
   directResetUserPassword: (userId: string) => Promise<{ userId: string; newPassword: string } | null>;
+  markTeacherAttendance: (date: string, records: { teacherId: string; teacherUid: string; teacherName: string; status: TeacherAttendanceEntry['status'] }[]) => Promise<void>;
+  saveTeacherSalary: (input: Omit<TeacherSalary, 'id' | 'schoolId' | 'principalUid' | 'netSalary' | 'status' | 'paidAt'>) => Promise<void>;
+  markSalaryPaid: (salaryId: string) => Promise<void>;
   markClassAttendance: (
     className: string,
     date: string,
@@ -309,6 +316,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [timetable, setTimetable] = useState<TimetableSlot[]>([]);
   const [attendance, setAttendance] = useState<AttendanceEntry[]>([]);
+  const [teacherAttendance, setTeacherAttendance] = useState<TeacherAttendanceEntry[]>([]);
+  const [salaries, setSalaries] = useState<TeacherSalary[]>([]);
   const [homework, setHomework] = useState<HomeworkItem[]>([]);
   const [submittedHomeworkIds, setSubmittedHomeworkIds] = useState<Record<string, string[]>>({});
   const [exams, setExams] = useState<ExamItem[]>([]);
@@ -415,6 +424,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSubjects([]);
     setTimetable([]);
     setAttendance([]);
+    setTeacherAttendance([]);
+    setSalaries([]);
     setHomework([]);
     setSubmittedHomeworkIds({});
     setExams([]);
@@ -972,6 +983,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
+          query(collection(db, 'teacherAttendance'), where('principalUid', '==', uid)),
+          (snap) => setTeacherAttendance(snap.docs.map((d) => d.data() as TeacherAttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'teacherAttendance')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'salaries'), where('principalUid', '==', uid)),
+          (snap) => setSalaries(snap.docs.map((d) => d.data() as TeacherSalary)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'salaries')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
           query(collection(db, 'attendance'), where('principalUid', '==', uid)),
           (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
@@ -1251,6 +1277,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         )
       );
     }
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'teacherAttendance'), where('teacherUid', '==', uid)),
+          (snap) => setTeacherAttendance(snap.docs.map((d) => d.data() as TeacherAttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'teacherAttendance')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'salaries'), where('teacherUid', '==', uid)),
+          (snap) => setSalaries(snap.docs.map((d) => d.data() as TeacherSalary)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'salaries')
+        )
+      );
 
     // STUDENT SPECIFIC LISTENERS
     if (role === UserRole.STUDENT) {
@@ -2317,6 +2358,46 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return { userId: user.id, newPassword: newCode };
   };
 
+  const markTeacherAttendance: SchoolContextValue['markTeacherAttendance'] = async (date, records) => {
+    if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can mark staff attendance.');
+    const batch = writeBatch(db);
+    records.forEach((r) => {
+      if (!r.teacherId || !r.teacherUid || !['Present', 'Absent', 'Late', 'Leave'].includes(r.status)) throw new Error('Invalid teacher attendance record.');
+      const id = sanitizeId(`TAT-${date}-${r.teacherId}`);
+      batch.set(doc(db, 'teacherAttendance', id), {
+        id, schoolId: profileDoc.schoolId, principalUid: auth.currentUser!.uid,
+        teacherId: r.teacherId, teacherUid: r.teacherUid,
+        teacherName: sanitizeString(r.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+        date, status: r.status, markedByUid: auth.currentUser!.uid,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+    await writeAuditLog('Marked Staff Attendance', `${date} · ${records.length} staff`);
+  };
+
+  const saveTeacherSalary: SchoolContextValue['saveTeacherSalary'] = async (input) => {
+    if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can manage payroll.');
+    const numeric = [input.baseSalary, input.allowances, input.deductions, input.absentDays, input.absentDeduction, input.advances, input.otherDeductions];
+    if (numeric.some((v) => !Number.isFinite(v) || v < 0) || !input.teacherId || !input.teacherUid || !/^\\d{4}-\\d{2}$/.test(input.month)) throw new Error('Enter valid salary details.');
+    const netSalary = Math.max(0, input.baseSalary + input.allowances - input.deductions - input.absentDeduction - input.advances - input.otherDeductions);
+    const id = sanitizeId(`SAL-${input.month}-${input.teacherId}`);
+    const teacherName = sanitizeString(input.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX);
+    await setDoc(doc(db, 'salaries', id), {
+      ...input, id, teacherName, schoolId: profileDoc.schoolId, principalUid: auth.currentUser.uid,
+      netSalary, status: 'Unpaid', updatedAt: serverTimestamp(), createdAt: serverTimestamp(),
+    }, { merge: true });
+    await writeAuditLog('Updated Teacher Salary', `${teacherName} · ${input.month} · PKR ${netSalary}`);
+  };
+
+  const markSalaryPaid: SchoolContextValue['markSalaryPaid'] = async (salaryId) => {
+    if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can mark salaries paid.');
+    const salary = salaries.find((item) => item.id === salaryId);
+    if (!salary || salary.schoolId !== profileDoc.schoolId) throw new Error('Salary record not found in this school.');
+    await setDoc(doc(db, 'salaries', salaryId), { status: 'Paid', paidAt: todayIsoDate(), updatedAt: serverTimestamp() }, { merge: true });
+    await writeAuditLog('Marked Teacher Salary Paid', `${salary.teacherName} · ${salary.month} · PKR ${salary.netSalary}`);
+  };
+
   const markClassAttendance: SchoolContextValue['markClassAttendance'] = async (
     className,
     date,
@@ -2707,6 +2788,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         subjects,
         timetable,
         attendance,
+        teacherAttendance,
+        salaries,
         homework: enrichedHomework,
         exams,
         marks,
@@ -2737,6 +2820,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         approvePasswordReset,
         directResetUserPassword,
         markClassAttendance,
+        markTeacherAttendance,
+        saveTeacherSalary,
+        markSalaryPaid,
         addHomework,
         toggleHomeworkComplete,
         upsertExamMark,
