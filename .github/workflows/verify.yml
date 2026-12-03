@@ -1,6 +1,7 @@
 name: Verify ApnaSchool
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - feature/staff-attendance-payroll-parent-multi-child
