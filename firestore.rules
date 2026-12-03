@@ -390,7 +390,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'schoolId', 'principalUid', 'teacherId', 'teacherUid', 'teacherName', 'date', 'status', 'markedByUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && isValidId(data.schoolId) && isValidId(data.principalUid) &&
         isStr(data.teacherId, 3, 32) && isValidId(data.teacherUid) &&
-        isStr(data.teacherName, 2, 100) &&
+        isStr(data.teacherName, 2, 100) && data.teacherUid is string && data.teacherUid.size() <= 128 &&
         data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}
       return data.keys().hasAll(['id', 'schoolId', 'principalUid', 'className', 'subject', 'title', 'dueDate', 'assignedByUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'schoolId', 'principalUid', 'className', 'subject', 'title', 'description', 'dueDate', 'attachmentUrl', 'assignedBy', 'assignedByUid', 'assignedDate', 'createdAt', 'updatedAt']) &&
@@ -874,7 +874,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(teacherId) && isVerifiedUser() &&
         isValidTeacher(incoming()) &&
@@ -1100,7 +1101,7 @@ service cloud.firestore {
 
     match /teacherAttendance/{entryId} {
       allow get: if isValidId(entryId) && isVerifiedUser() && (
-        isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().teacherUid == request.auth.uid
+        isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().teacherUid == request.auth.uid || (userDoc().role == 'TEACHER' && userDoc().id == existing().teacherId)
       );
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
@@ -1463,7 +1464,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'schoolId', 'principalUid', 'teacherId', 'teacherUid', 'teacherName', 'month', 'baseSalary', 'allowances', 'deductions', 'absentDays', 'absentDeduction', 'advances', 'otherDeductions', 'netSalary', 'status', 'paidAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && isValidId(data.schoolId) && isValidId(data.principalUid) &&
         isStr(data.teacherId, 3, 32) && isValidId(data.teacherUid) &&
-        isStr(data.teacherName, 2, 100) && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}
+        isStr(data.teacherName, 2, 100) && data.teacherUid is string && data.teacherUid.size() <= 128 && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}
       return data.keys().hasAll(['id', 'schoolId', 'principalUid', 'className', 'subject', 'title', 'dueDate', 'assignedByUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'schoolId', 'principalUid', 'className', 'subject', 'title', 'description', 'dueDate', 'attachmentUrl', 'assignedBy', 'assignedByUid', 'assignedDate', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
