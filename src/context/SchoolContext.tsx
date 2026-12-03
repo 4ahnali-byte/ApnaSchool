@@ -1789,8 +1789,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (enr.role === UserRole.PARENT) {
         batch.update(doc(db, 'parents', memberCode), {
           parentUid: uid,
-          linkedStudentId: enr.linkedStudentIds?.[0] || enr.linkedStudentId || '',
-          linkedStudentIds: enr.linkedStudentIds?.length ? enr.linkedStudentIds : (enr.linkedStudentId ? [enr.linkedStudentId] : []),
           updatedAt: serverTimestamp(),
         });
       }
