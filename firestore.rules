@@ -1018,7 +1018,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(subjectId) && isVerifiedUser() &&
         isValidSubject(incoming()) &&
@@ -1045,7 +1046,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(slotId) && isVerifiedUser() &&
         isValidTimetableSlot(incoming()) &&
@@ -1106,7 +1108,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(entryId) && isVerifiedUser() &&
         isPrincipalOf(incoming().schoolId) && isValidTeacherAttendance(incoming()) &&
@@ -1122,12 +1125,13 @@ service cloud.firestore {
 
     match /salaries/{salaryId} {
       allow get: if isValidId(salaryId) && isVerifiedUser() && (
-        isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().teacherUid == request.auth.uid
+        isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().teacherUid == request.auth.uid || (userDoc().role == 'TEACHER' && userDoc().id == existing().teacherId)
       );
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(salaryId) && isVerifiedUser() &&
         isPrincipalOf(incoming().schoolId) && isValidTeacherSalary(incoming()) &&
@@ -1947,7 +1951,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(teacherId) && isVerifiedUser() &&
         isValidTeacher(incoming()) &&
@@ -2090,7 +2095,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(subjectId) && isVerifiedUser() &&
         isValidSubject(incoming()) &&
@@ -2117,7 +2123,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(slotId) && isVerifiedUser() &&
         isValidTimetableSlot(incoming()) &&
@@ -2975,7 +2982,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(teacherId) && isVerifiedUser() &&
         isValidTeacher(incoming()) &&
@@ -3118,7 +3126,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(subjectId) && isVerifiedUser() &&
         isValidSubject(incoming()) &&
@@ -3145,7 +3154,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
-        resource.data.teacherUid == request.auth.uid
+        resource.data.teacherUid == request.auth.uid ||
+        (userDoc().role == 'TEACHER' && resource.data.teacherId == userDoc().id)
       );
       allow create: if isValidId(slotId) && isVerifiedUser() &&
         isValidTimetableSlot(incoming()) &&
