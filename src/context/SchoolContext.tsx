@@ -1,0 +1,2761 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  User as FirebaseUser,
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updatePassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  OperationType,
+  SUPER_ADMIN_EMAIL,
+  auth,
+  db,
+  formatAuthError,
+  formatFirestoreErrorMessage,
+  googleProvider,
+  handleFirestoreError,
+  sha256Hex,
+  uploadFileToStorage,
+} from '../lib/firebase';
+import { BLUEPRINT_LIMITS, sanitizeId, sanitizeString, todayIsoDate } from '../lib/validation';
+import {
+  AttendanceEntry,
+  AuditLog,
+  ChatMessage,
+  ClassRoom,
+  ExamItem,
+  ExamMark,
+  FeeChallan,
+  HomeworkItem,
+  NoticeItem,
+  PasswordResetRequest,
+  PaymentRecord,
+  PlatformSettings,
+  PlatformType,
+  School,
+  SubjectItem,
+  TimetableSlot,
+  UserAccount,
+  UserRole,
+} from '../types';
+
+export function detectRoleFromId(rawId: string): UserRole | null {
+  const id = rawId.trim().toUpperCase();
+  if (id.startsWith('SUP')) return UserRole.SUPER_ADMIN;
+  if (id.startsWith('PRI')) return UserRole.PRINCIPAL;
+  if (id.startsWith('TCH')) return UserRole.TEACHER;
+  if (id.startsWith('STD')) return UserRole.STUDENT;
+  if (id.startsWith('PRT')) return UserRole.PARENT;
+  return null;
+}
+
+export function getPlatformForRole(role: UserRole): PlatformType {
+  return role === UserRole.SUPER_ADMIN || role === UserRole.PRINCIPAL
+    ? 'WEB_DESKTOP'
+    : 'MOBILE_APP';
+}
+
+export function getRoleLabel(role: UserRole): string {
+  switch (role) {
+    case UserRole.SUPER_ADMIN:
+      return 'Super Admin · Web & Mobile';
+    case UserRole.PRINCIPAL:
+      return 'Principal · Web & Mobile';
+    case UserRole.TEACHER:
+      return 'Teacher · Mobile App';
+    case UserRole.STUDENT:
+      return 'Student · Mobile App';
+    case UserRole.PARENT:
+      return 'Parent · Mobile App';
+  }
+}
+
+export function getRolePrefix(role: UserRole): string {
+  switch (role) {
+    case UserRole.SUPER_ADMIN:
+      return 'SUP';
+    case UserRole.PRINCIPAL:
+      return 'PRI';
+    case UserRole.TEACHER:
+      return 'TCH';
+    case UserRole.STUDENT:
+      return 'STD';
+    case UserRole.PARENT:
+      return 'PRT';
+  }
+}
+
+function formatTs(val: unknown): string {
+  if (!val) return todayIsoDate();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString().slice(0, 10);
+  }
+  if (typeof val === 'object' && val !== null && 'seconds' in val) {
+    const secs = Number((val as { seconds: unknown }).seconds);
+    if (!Number.isNaN(secs)) {
+      return new Date(secs * 1000).toISOString().slice(0, 10);
+    }
+  }
+  return todayIsoDate();
+}
+
+function formatDateTimeTs(val: unknown): string {
+  if (!val) return new Date().toLocaleString();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp) {
+    return val.toDate().toLocaleString();
+  }
+  if (typeof val === 'object' && val !== null && 'seconds' in val) {
+    const secs = Number((val as { seconds: unknown }).seconds);
+    if (!Number.isNaN(secs)) {
+      return new Date(secs * 1000).toLocaleString();
+    }
+  }
+  return new Date().toLocaleString();
+}
+
+function toSchoolCode(name: string, city: string): string {
+  const n = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'SCH';
+  const c = city.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'CTY';
+  const suffix = Math.floor(10 + Math.random() * 89);
+  return `${n}-${c}-${suffix}`;
+}
+
+interface EnrollmentDoc {
+  memberCode: string;
+  schoolId: string;
+  principalUid: string;
+  role: UserRole;
+  name: string;
+  activationHash: string;
+  claimStatus: 'Unclaimed' | 'Claimed';
+  claimedByUid?: string;
+  subject?: string;
+  assignedClasses?: string[];
+  className?: string;
+  rollNumber?: string;
+  linkedStudentId?: string;
+  createdAt?: unknown;
+}
+
+interface InviteSecretDoc {
+  memberCode: string;
+  schoolId: string;
+  activationCode: string;
+}
+
+interface SchoolContextValue {
+  authReady: boolean;
+  loadingData: boolean;
+  firebaseUser: FirebaseUser | null;
+  currentUser: UserAccount | null;
+  needsEmailVerification: boolean;
+  needsOnboarding: boolean;
+  schools: School[];
+  users: UserAccount[];
+  classes: ClassRoom[];
+  subjects: SubjectItem[];
+  timetable: TimetableSlot[];
+  attendance: AttendanceEntry[];
+  homework: HomeworkItem[];
+  exams: ExamItem[];
+  marks: ExamMark[];
+  fees: FeeChallan[];
+  payments: PaymentRecord[];
+  notices: NoticeItem[];
+  messages: ChatMessage[];
+  resetRequests: PasswordResetRequest[];
+  logs: AuditLog[];
+  platformSettings: PlatformSettings;
+
+  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  loginWithEmail: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    name: string
+  ) => Promise<{ ok: boolean; needsVerification?: boolean; error?: string }>;
+  sendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshAuthUser: () => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  claimMemberInvite: (
+    memberCode: string,
+    activationCode: string
+  ) => Promise<{ ok: boolean; user?: UserAccount; error?: string }>;
+  registerNewSchoolAndPrincipal: (input: {
+    schoolName: string;
+    city: string;
+    plan: School['plan'];
+    principalName: string;
+    phone?: string;
+  }) => Promise<{ ok: boolean; school?: School; user?: UserAccount; error?: string }>;
+  logout: () => Promise<void>;
+  changePassword: (userId: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  updateUserAvatar: (file: File) => Promise<string>;
+  previewNextCredentials: (role: UserRole) => { id: string; password: string };
+  addAutoUser: (input: {
+    role: UserRole;
+    name: string;
+    schoolId?: string;
+    phone?: string;
+    subject?: string;
+    assignedClasses?: string[];
+    className?: string;
+    rollNumber?: string;
+    linkedStudentId?: string;
+  }) => Promise<UserAccount>;
+  addSchool: (input: { name: string; city: string; plan: School['plan'] }) => Promise<School>;
+  toggleSchoolStatus: (schoolId: string) => Promise<void>;
+  markSchoolBillingPaid: (schoolId: string) => Promise<void>;
+  submitResetRequest: (
+    userId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; authority?: string; error?: string }>;
+  approvePasswordReset: (requestId: string) => Promise<{ userId: string; newPassword: string } | null>;
+  directResetUserPassword: (userId: string) => Promise<{ userId: string; newPassword: string } | null>;
+  markClassAttendance: (
+    className: string,
+    date: string,
+    records: { studentId: string; studentName: string; status: 'Present' | 'Absent' | 'Late' | 'Leave' }[]
+  ) => Promise<void>;
+  addHomework: (
+    item: Omit<HomeworkItem, 'id' | 'assignedDate' | 'completedByStudentIds'>,
+    attachmentFile?: File | null
+  ) => Promise<void>;
+  toggleHomeworkComplete: (homeworkId: string, studentId: string) => Promise<void>;
+  upsertExamMark: (mark: Omit<ExamMark, 'id'>) => Promise<void>;
+  payFeeChallan: (feeId: string, method?: PaymentRecord['method']) => Promise<void>;
+  createFeeChallan: (input: { studentId: string; month: string; amount: number; dueDate: string }) => Promise<void>;
+  addNotice: (input: {
+    title: string;
+    body: string;
+    audience: NoticeItem['audience'];
+    priority: NoticeItem['priority'];
+  }) => Promise<void>;
+  sendMessage: (
+    toId: string,
+    toName: string,
+    text: string,
+    studentContext?: string,
+    toUid?: string
+  ) => Promise<void>;
+  addClassRoom: (input: {
+    name: string;
+    grade: string;
+    section: string;
+    classTeacherId: string;
+    room: string;
+  }) => Promise<void>;
+  addTimetableSlot: (input: {
+    day: TimetableSlot['day'];
+    period: number;
+    time: string;
+    className: string;
+    subject: string;
+    teacherId: string;
+    room: string;
+  }) => Promise<void>;
+  updatePlatformSettings: (settings: PlatformSettings) => Promise<void>;
+}
+
+const SchoolContext = createContext<SchoolContextValue | null>(null);
+
+const DEFAULT_SETTINGS: PlatformSettings = {
+  academicYear: '2026 - 2027',
+  supportEmail: 'support@apnaschool.edu',
+  autoPrefixEnabled: true,
+};
+
+export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [profileDoc, setProfileDoc] = useState<UserAccount | null>(null);
+  const [privatePhone, setPrivatePhone] = useState<string>('');
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  // Firestore synced collections
+  const [schools, setSchools] = useState<School[]>([]);
+  const [claimedUsers, setClaimedUsers] = useState<UserAccount[]>([]);
+  const [enrollments, setEnrollments] = useState<EnrollmentDoc[]>([]);
+  const [inviteSecrets, setInviteSecrets] = useState<Record<string, InviteSecretDoc>>({});
+  const [studentDocs, setStudentDocs] = useState<UserAccount[]>([]);
+  const [teacherDocs, setTeacherDocs] = useState<UserAccount[]>([]);
+  const [parentDocs, setParentDocs] = useState<UserAccount[]>([]);
+
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [subjects, setSubjects] = useState<SubjectItem[]>([]);
+  const [timetable, setTimetable] = useState<TimetableSlot[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceEntry[]>([]);
+  const [homework, setHomework] = useState<HomeworkItem[]>([]);
+  const [submittedHomeworkIds, setSubmittedHomeworkIds] = useState<Record<string, string[]>>({});
+  const [exams, setExams] = useState<ExamItem[]>([]);
+  const [marks, setMarks] = useState<ExamMark[]>([]);
+  const [fees, setFees] = useState<FeeChallan[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
+
+  const syncingLinksRef = useRef(false);
+
+  // Throw fatal Firestore errors on render so ErrorBoundary catches them cleanly
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  const triggerBoundaryError = useCallback(
+    (err: unknown, op: OperationType, path: string) => {
+      try {
+        handleFirestoreError(err, op, path);
+      } catch (wrapped) {
+        setFatalError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+    []
+  );
+
+  // Merge claimed /users docs + enrollment records + invite secrets into unified directory for UI
+  const users = useMemo<UserAccount[]>(() => {
+    const byId = new Map<string, UserAccount>();
+
+    // Start with role directories (students, teachers, parents)
+    [...teacherDocs, ...studentDocs, ...parentDocs].forEach((u) => {
+      byId.set(u.id, u);
+    });
+
+    // Merge enrollments (gives principals & unclaimed invites)
+    enrollments.forEach((enr) => {
+      const existing = byId.get(enr.memberCode);
+      const secret = inviteSecrets[enr.memberCode]?.activationCode;
+      byId.set(enr.memberCode, {
+        ...existing,
+        id: enr.memberCode,
+        uid: enr.claimedByUid || existing?.uid,
+        name: enr.name || existing?.name || enr.memberCode,
+        role: enr.role,
+        schoolId: enr.schoolId,
+        principalUid: enr.principalUid,
+        subject: enr.subject ?? existing?.subject,
+        assignedClasses: enr.assignedClasses ?? existing?.assignedClasses,
+        className: enr.className ?? existing?.className,
+        rollNumber: enr.rollNumber ?? existing?.rollNumber,
+        linkedStudentId: enr.linkedStudentId ?? existing?.linkedStudentId,
+        linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : existing?.linkedStudentIds,
+        claimStatus: enr.claimStatus,
+        password: secret || (enr.claimStatus === 'Claimed' ? 'Claimed' : 'Protected'),
+        mustChangePassword: enr.claimStatus === 'Unclaimed',
+        status: existing?.status || 'Active',
+        createdAt: existing?.createdAt || formatTs(enr.createdAt),
+      });
+    });
+
+    // Overlay live /users/{uid} profiles (avatarUrl, attendancePercent, status, live UID)
+    claimedUsers.forEach((cu) => {
+      const prev = byId.get(cu.id);
+      const secret = inviteSecrets[cu.id]?.activationCode;
+      byId.set(cu.id, {
+        ...prev,
+        ...cu,
+        password: secret || prev?.password || 'Protected',
+        claimStatus: 'Claimed',
+        teacherUids: prev?.teacherUids,
+        parentUids: prev?.parentUids,
+      });
+    });
+
+    if (profileDoc && !byId.has(profileDoc.id)) {
+      byId.set(profileDoc.id, { ...profileDoc, phone: privatePhone || profileDoc.phone });
+    }
+
+    return Array.from(byId.values());
+  }, [teacherDocs, studentDocs, parentDocs, enrollments, inviteSecrets, claimedUsers, profileDoc, privatePhone]);
+
+  // Merge per-student submission completions into homework items
+  const enrichedHomework = useMemo<HomeworkItem[]>(() => {
+    return homework.map((hw) => ({
+      ...hw,
+      completedByStudentIds: submittedHomeworkIds[hw.id] ?? hw.completedByStudentIds ?? [],
+    }));
+  }, [homework, submittedHomeworkIds]);
+
+  const clearDomainData = useCallback(() => {
+    setSchools([]);
+    setClaimedUsers([]);
+    setEnrollments([]);
+    setInviteSecrets({});
+    setStudentDocs([]);
+    setTeacherDocs([]);
+    setParentDocs([]);
+    setClasses([]);
+    setSubjects([]);
+    setTimetable([]);
+    setAttendance([]);
+    setHomework([]);
+    setSubmittedHomeworkIds({});
+    setExams([]);
+    setMarks([]);
+    setFees([]);
+    setPayments([]);
+    setNotices([]);
+    setMessages([]);
+    setResetRequests([]);
+    setLogs([]);
+    setPlatformSettings(DEFAULT_SETTINGS);
+  }, []);
+
+  // 1. Subscribe to Firebase Auth & /users/{uid} profile (+ auto-bootstrap Super Admin)
+  useEffect(() => {
+    let unsubUserDoc: (() => void) | null = null;
+    let unsubPrivateDoc: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (unsubUserDoc) {
+        unsubUserDoc();
+        unsubUserDoc = null;
+      }
+      if (unsubPrivateDoc) {
+        unsubPrivateDoc();
+        unsubPrivateDoc = null;
+      }
+
+      setFirebaseUser(fbUser);
+
+      if (!fbUser) {
+        setProfileDoc(null);
+        setPrivatePhone('');
+        clearDomainData();
+        setLoadingData(false);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!fbUser.emailVerified) {
+        setProfileDoc(null);
+        setLoadingData(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setLoadingData(true);
+
+      try {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const snap = await getDoc(userRef);
+
+        if (!snap.exists() && fbUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+          // Auto-bootstrap Super Admin profile
+          const batch = writeBatch(db);
+          batch.set(userRef, {
+            uid: fbUser.uid,
+            id: 'SUP-001',
+            name: sanitizeString(fbUser.displayName || 'Platform Super Admin', BLUEPRINT_LIMITS.USER_NAME_MAX),
+            role: UserRole.SUPER_ADMIN,
+            schoolId: 'PLATFORM',
+            status: 'Active',
+            mustChangePassword: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users', fbUser.uid, 'private', 'info'), {
+            uid: fbUser.uid,
+            email: fbUser.email || SUPER_ADMIN_EMAIL,
+            phone: '',
+            schoolId: 'PLATFORM',
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        }
+
+        unsubUserDoc = onSnapshot(
+          userRef,
+          (docSnap) => {
+            if (!docSnap.exists()) {
+              setProfileDoc(null);
+              setLoadingData(false);
+            } else {
+              const d = docSnap.data();
+              setProfileDoc({
+                uid: d.uid,
+                id: d.id,
+                email: fbUser.email || '',
+                avatarUrl: d.avatarUrl || fbUser.photoURL || undefined,
+                password: 'Protected',
+                claimStatus: 'Claimed',
+                name: d.name,
+                role: d.role as UserRole,
+                schoolId: d.schoolId,
+                principalUid: d.principalUid,
+                subject: d.subject,
+                assignedClasses: d.assignedClasses,
+                className: d.className,
+                rollNumber: d.rollNumber,
+                attendancePercent: d.attendancePercent,
+                linkedStudentId: d.linkedStudentId,
+                linkedStudentIds: d.linkedStudentIds,
+                mustChangePassword: Boolean(d.mustChangePassword),
+                status: d.status || 'Active',
+                createdAt: formatTs(d.createdAt),
+              });
+            }
+            setAuthReady(true);
+          },
+          (err) => {
+            setAuthReady(true);
+            setLoadingData(false);
+            triggerBoundaryError(err, OperationType.GET, `users/${fbUser.uid}`);
+          }
+        );
+
+        unsubPrivateDoc = onSnapshot(
+          doc(db, 'users', fbUser.uid, 'private', 'info'),
+          (privSnap) => {
+            if (privSnap.exists()) {
+              setPrivatePhone(String(privSnap.data().phone || ''));
+            }
+          },
+          () => {
+            // Optional private info doc may not exist yet prior to onboarding
+          }
+        );
+      } catch (err) {
+        setAuthReady(true);
+        setLoadingData(false);
+        triggerBoundaryError(err, OperationType.GET, `users/${fbUser.uid}`);
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubUserDoc) unsubUserDoc();
+      if (unsubPrivateDoc) unsubPrivateDoc();
+    };
+  }, [clearDomainData, triggerBoundaryError]);
+
+  // 2. Role-scoped Real-Time Firestore Listeners (strictly matches firestore.rules allow get / allow list)
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !profileDoc) {
+      return;
+    }
+
+    const uid = firebaseUser.uid;
+    const role = profileDoc.role;
+    const schoolId = profileDoc.schoolId;
+    const unsubs: (() => void)[] = [];
+
+    setLoadingData(true);
+
+    // Settings document (all verified users can get /settings/global)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'global'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data();
+            setPlatformSettings({
+              academicYear: String(d.academicYear || DEFAULT_SETTINGS.academicYear),
+              supportEmail: String(d.supportEmail || DEFAULT_SETTINGS.supportEmail),
+              autoPrefixEnabled: d.autoPrefixEnabled !== false,
+            });
+          }
+        },
+        () => {
+          // Ignore if global settings doc hasn't been created by Super Admin yet
+        }
+      )
+    );
+
+    // SUPER ADMIN LISTENERS
+    if (role === UserRole.SUPER_ADMIN) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'schools'),
+          (snap) => {
+            const list: School[] = snap.docs.map((d) => {
+              const x = d.data();
+              return {
+                id: x.id,
+                name: x.name,
+                city: x.city,
+                code: x.code,
+                ownerUid: x.ownerUid,
+                principalUid: x.principalUid,
+                principalId: x.principalCode,
+                principalName: x.principalName,
+                plan: x.plan,
+                studentCount: x.studentCount ?? 0,
+                teacherCount: x.teacherCount ?? 0,
+                attendanceAvg: x.attendanceAvg ?? 0,
+                status: x.status,
+                monthlyFee: x.monthlyFee ?? 12000,
+                billingStatus: x.billingStatus,
+                joinedDate: x.joinedDate || formatTs(x.createdAt),
+              };
+            });
+            setSchools(list);
+            setLoadingData(false);
+
+            // Load inviteSecrets for Super Admin visibility on Principals
+            list.forEach((sch) => {
+              getDocs(collection(db, 'schools', sch.id, 'inviteSecrets'))
+                .then((secSnap) => {
+                  setInviteSecrets((prev) => {
+                    const next = { ...prev };
+                    secSnap.docs.forEach((sd) => {
+                      const sdata = sd.data() as InviteSecretDoc;
+                      next[sdata.memberCode] = sdata;
+                    });
+                    return next;
+                  });
+                })
+                .catch(() => {
+                  // ignore empty subcollections
+                });
+            });
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'schools')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'users'),
+          (snap) => {
+            setClaimedUsers(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  uid: x.uid,
+                  id: x.id,
+                  avatarUrl: x.avatarUrl,
+                  password: 'Protected',
+                  claimStatus: 'Claimed',
+                  name: x.name,
+                  role: x.role as UserRole,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  subject: x.subject,
+                  assignedClasses: x.assignedClasses,
+                  className: x.className,
+                  rollNumber: x.rollNumber,
+                  attendancePercent: x.attendancePercent,
+                  linkedStudentId: x.linkedStudentId,
+                  linkedStudentIds: x.linkedStudentIds,
+                  mustChangePassword: Boolean(x.mustChangePassword),
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'users')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'enrollments'),
+          (snap) => {
+            setEnrollments(snap.docs.map((d) => d.data() as EnrollmentDoc));
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'enrollments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'announcements'),
+          (snap) => {
+            const list = snap.docs.map((d) => {
+              const x = d.data();
+              return {
+                id: x.id,
+                schoolId: x.schoolId,
+                principalUid: x.principalUid,
+                title: x.title,
+                body: x.body,
+                audience: x.audience,
+                authorUid: x.authorUid,
+                authorName: x.authorName,
+                authorRole: x.authorRole as UserRole,
+                date: x.date || formatTs(x.createdAt),
+                priority: x.priority || 'Normal',
+              } as NoticeItem;
+            });
+            setNotices(list.sort((a, b) => b.date.localeCompare(a.date)));
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'announcements')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'resetRequests'),
+          (snap) => {
+            setResetRequests(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  requestedByUid: x.requestedByUid,
+                  userId: x.userId,
+                  userName: x.userName,
+                  targetRole: x.targetRole as UserRole,
+                  authorityRole: x.authorityRole as UserRole.PRINCIPAL | UserRole.SUPER_ADMIN,
+                  reason: x.reason,
+                  status: x.status,
+                  requestedAt: x.requestedAt || formatDateTimeTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'resetRequests')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'logs'), limit(100)),
+          (snap) => {
+            setLogs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  actorUid: x.actorUid,
+                  actorId: x.actorId,
+                  actorName: x.actorName,
+                  action: x.action,
+                  target: x.target,
+                  timestamp: x.timestamp || formatDateTimeTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'logs')
+        )
+      );
+    }
+
+    // PRINCIPAL LISTENERS (Scoped to principalUid == uid and schoolId)
+    if (role === UserRole.PRINCIPAL && schoolId && schoolId !== 'PLATFORM') {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId),
+          (snap) => {
+            if (snap.exists()) {
+              const x = snap.data();
+              setSchools([
+                {
+                  id: x.id,
+                  name: x.name,
+                  city: x.city,
+                  code: x.code,
+                  ownerUid: x.ownerUid,
+                  principalUid: x.principalUid,
+                  principalId: x.principalCode,
+                  principalName: x.principalName,
+                  plan: x.plan,
+                  studentCount: x.studentCount ?? 0,
+                  teacherCount: x.teacherCount ?? 0,
+                  attendanceAvg: x.attendanceAvg ?? 0,
+                  status: x.status,
+                  monthlyFee: x.monthlyFee ?? 12000,
+                  billingStatus: x.billingStatus,
+                  joinedDate: x.joinedDate || formatTs(x.createdAt),
+                },
+              ]);
+            }
+            setLoadingData(false);
+          },
+          (err) => triggerBoundaryError(err, OperationType.GET, `schools/${schoolId}`)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), where('principalUid', '==', uid)),
+          (snap) => {
+            setClaimedUsers(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  uid: x.uid,
+                  id: x.id,
+                  avatarUrl: x.avatarUrl,
+                  password: 'Protected',
+                  claimStatus: 'Claimed',
+                  name: x.name,
+                  role: x.role as UserRole,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  subject: x.subject,
+                  assignedClasses: x.assignedClasses,
+                  className: x.className,
+                  rollNumber: x.rollNumber,
+                  attendancePercent: x.attendancePercent,
+                  linkedStudentId: x.linkedStudentId,
+                  linkedStudentIds: x.linkedStudentIds,
+                  mustChangePassword: Boolean(x.mustChangePassword),
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'users')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'enrollments'), where('principalUid', '==', uid)),
+          (snap) => setEnrollments(snap.docs.map((d) => d.data() as EnrollmentDoc)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'enrollments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'schools', schoolId, 'inviteSecrets'), where('principalUid', '==', uid)),
+          (snap) => {
+            const map: Record<string, InviteSecretDoc> = {};
+            snap.docs.forEach((d) => {
+              const item = d.data() as InviteSecretDoc;
+              map[item.memberCode] = item;
+            });
+            setInviteSecrets(map);
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, `schools/${schoolId}/inviteSecrets`)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'students'), where('principalUid', '==', uid)),
+          (snap) => {
+            setStudentDocs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  uid: x.studentUid,
+                  password: 'Protected',
+                  name: x.name,
+                  role: UserRole.STUDENT,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  className: x.className,
+                  sectionName: x.sectionName,
+                  rollNumber: x.rollNumber,
+                  attendancePercent: x.attendancePercent,
+                  teacherUids: x.teacherUids,
+                  parentUids: x.parentUids,
+                  mustChangePassword: !x.studentUid,
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'students')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'teachers'), where('principalUid', '==', uid)),
+          (snap) => {
+            setTeacherDocs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  uid: x.teacherUid,
+                  password: 'Protected',
+                  name: x.name,
+                  role: UserRole.TEACHER,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  subject: x.subject,
+                  assignedClasses: x.assignedClasses,
+                  mustChangePassword: !x.teacherUid,
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'teachers')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'parents'), where('principalUid', '==', uid)),
+          (snap) => {
+            setParentDocs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  uid: x.parentUid,
+                  password: 'Protected',
+                  name: x.name,
+                  role: UserRole.PARENT,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  linkedStudentId: x.linkedStudentId,
+                  linkedStudentIds: x.linkedStudentIds,
+                  mustChangePassword: !x.parentUid,
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'parents')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'classes'), where('principalUid', '==', uid)),
+          (snap) => setClasses(snap.docs.map((d) => d.data() as ClassRoom)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'classes')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'subjects'), where('principalUid', '==', uid)),
+          (snap) => setSubjects(snap.docs.map((d) => d.data() as SubjectItem)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'subjects')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'timetable'), where('principalUid', '==', uid)),
+          (snap) => setTimetable(snap.docs.map((d) => d.data() as TimetableSlot)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'timetable')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('principalUid', '==', uid)),
+          (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'homework'), where('principalUid', '==', uid)),
+          (snap) =>
+            setHomework(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  completedByStudentIds: x.completedByStudentIds || [],
+                } as HomeworkItem;
+              })
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'homework')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'exams'), where('principalUid', '==', uid)),
+          (snap) => setExams(snap.docs.map((d) => d.data() as ExamItem)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'exams')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'results'), where('principalUid', '==', uid)),
+          (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'fees'), where('principalUid', '==', uid)),
+          (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'payments'), where('principalUid', '==', uid)),
+          (snap) =>
+            setPayments(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  paidAt: formatTs(x.paidAt),
+                } as PaymentRecord;
+              })
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'payments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'announcements'), where('principalUid', '==', uid)),
+          (snap) =>
+            setNotices(
+              snap.docs
+                .map((d) => {
+                  const x = d.data();
+                  return {
+                    ...x,
+                    date: x.date || formatTs(x.createdAt),
+                  } as NoticeItem;
+                })
+                .sort((a, b) => b.date.localeCompare(a.date))
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'announcements')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'resetRequests'), where('principalUid', '==', uid)),
+          (snap) =>
+            setResetRequests(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  requestedAt: x.requestedAt || formatDateTimeTs(x.createdAt),
+                } as PasswordResetRequest;
+              })
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'resetRequests')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'logs'), where('principalUid', '==', uid)),
+          (snap) =>
+            setLogs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  timestamp: x.timestamp || formatDateTimeTs(x.createdAt),
+                } as AuditLog;
+              })
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'logs')
+        )
+      );
+    }
+
+    // TEACHER, STUDENT, PARENT SHARED CAMPUS FEED LISTENERS (/schools/{schoolId}/feeds/*)
+    if (
+      (role === UserRole.TEACHER || role === UserRole.STUDENT || role === UserRole.PARENT) &&
+      schoolId &&
+      schoolId !== 'PLATFORM'
+    ) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId),
+          (snap) => {
+            if (snap.exists()) {
+              const x = snap.data();
+              setSchools([
+                {
+                  id: x.id,
+                  name: x.name,
+                  city: x.city,
+                  code: x.code,
+                  ownerUid: x.ownerUid,
+                  principalUid: x.principalUid,
+                  principalId: x.principalCode,
+                  principalName: x.principalName,
+                  plan: x.plan,
+                  studentCount: x.studentCount ?? 0,
+                  teacherCount: x.teacherCount ?? 0,
+                  attendanceAvg: x.attendanceAvg ?? 0,
+                  status: x.status,
+                  monthlyFee: x.monthlyFee ?? 12000,
+                  billingStatus: x.billingStatus,
+                  joinedDate: x.joinedDate || formatTs(x.createdAt),
+                },
+              ]);
+            }
+            setLoadingData(false);
+          },
+          (err) => triggerBoundaryError(err, OperationType.GET, `schools/${schoolId}`)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'classes'),
+          (snap) => {
+            if (snap.exists()) {
+              setClasses((snap.data().items || []) as ClassRoom[]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'timetable'),
+          (snap) => {
+            if (snap.exists()) {
+              setTimetable((snap.data().items || []) as TimetableSlot[]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'homework'),
+          (snap) => {
+            if (snap.exists()) {
+              const items = (snap.data().items || []) as HomeworkItem[];
+              setHomework(
+                items.map((item) => ({
+                  ...item,
+                  completedByStudentIds: item.completedByStudentIds || [],
+                }))
+              );
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'notices'),
+          (snap) => {
+            if (snap.exists()) {
+              setNotices((snap.data().items || []) as NoticeItem[]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), where('participantUids', 'array-contains', uid)),
+          (snap) =>
+            setMessages(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  timestamp: x.timestamp || formatDateTimeTs(x.createdAt),
+                } as ChatMessage;
+              })
+            ),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'messages')
+        )
+      );
+    }
+
+    // TEACHER SPECIFIC LISTENERS
+    if (role === UserRole.TEACHER) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'students'), where('teacherUids', 'array-contains', uid)),
+          (snap) => {
+            setStudentDocs(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: x.id,
+                  uid: x.studentUid,
+                  password: 'Protected',
+                  name: x.name,
+                  role: UserRole.STUDENT,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  className: x.className,
+                  sectionName: x.sectionName,
+                  rollNumber: x.rollNumber,
+                  attendancePercent: x.attendancePercent,
+                  teacherUids: x.teacherUids,
+                  parentUids: x.parentUids,
+                  mustChangePassword: false,
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'students')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('markedByUid', '==', uid)),
+          (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'results'), where('gradedByUid', '==', uid)),
+          (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
+        )
+      );
+    }
+
+    // STUDENT SPECIFIC LISTENERS
+    if (role === UserRole.STUDENT) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'students', profileDoc.id),
+          (snap) => {
+            if (snap.exists()) {
+              const x = snap.data();
+              setStudentDocs([
+                {
+                  id: x.id,
+                  uid: x.studentUid,
+                  password: 'Protected',
+                  name: x.name,
+                  role: UserRole.STUDENT,
+                  schoolId: x.schoolId,
+                  principalUid: x.principalUid,
+                  className: x.className,
+                  rollNumber: x.rollNumber,
+                  attendancePercent: x.attendancePercent,
+                  mustChangePassword: false,
+                  status: x.status || 'Active',
+                  createdAt: formatTs(x.createdAt),
+                },
+              ]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('studentUid', '==', uid)),
+          (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'results'), where('studentUid', '==', uid)),
+          (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'fees'), where('studentUid', '==', uid)),
+          (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
+        )
+      );
+    }
+
+    // PARENT SPECIFIC LISTENERS
+    if (role === UserRole.PARENT) {
+      const linkedId = profileDoc.linkedStudentId;
+      if (linkedId) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'students', linkedId),
+            (snap) => {
+              if (snap.exists()) {
+                const x = snap.data();
+                setStudentDocs([
+                  {
+                    id: x.id,
+                    uid: x.studentUid,
+                    password: 'Protected',
+                    name: x.name,
+                    role: UserRole.STUDENT,
+                    schoolId: x.schoolId,
+                    principalUid: x.principalUid,
+                    className: x.className,
+                    rollNumber: x.rollNumber,
+                    attendancePercent: x.attendancePercent,
+                    teacherUids: x.teacherUids,
+                    parentUids: x.parentUids,
+                    mustChangePassword: false,
+                    status: x.status || 'Active',
+                    createdAt: formatTs(x.createdAt),
+                  },
+                ]);
+              }
+            },
+            () => {}
+          )
+        );
+      }
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('parentUids', 'array-contains', uid)),
+          (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'results'), where('parentUids', 'array-contains', uid)),
+          (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'fees'), where('parentUids', 'array-contains', uid)),
+          (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
+          (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [firebaseUser, profileDoc, triggerBoundaryError]);
+
+  // Load Student homework completion submissions for Student or Parent
+  useEffect(() => {
+    if (!firebaseUser?.emailVerified || !profileDoc) return;
+    if (profileDoc.role !== UserRole.STUDENT && profileDoc.role !== UserRole.PARENT) return;
+    const targetStudentId =
+      profileDoc.role === UserRole.STUDENT ? profileDoc.id : profileDoc.linkedStudentId;
+    const targetUid =
+      profileDoc.role === UserRole.STUDENT
+        ? firebaseUser.uid
+        : studentDocs.find((s) => s.id === targetStudentId)?.uid;
+
+    if (!targetStudentId || !targetUid || homework.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      homework.map(async (hw) => {
+        try {
+          const subSnap = await getDoc(doc(db, 'homework', hw.id, 'submissions', targetUid));
+          return { hwId: hw.id, completed: subSnap.exists() && subSnap.data().completed === true };
+        } catch {
+          return { hwId: hw.id, completed: false };
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const map: Record<string, string[]> = {};
+      results.forEach((r) => {
+        map[r.hwId] = r.completed ? [targetStudentId] : [];
+      });
+      setSubmittedHomeworkIds(map);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser, profileDoc, homework, studentDocs]);
+
+  // Automatic Campus UID Propagation for Principals (ensures newly claimed teachers/students/parents are linked cleanly)
+  useEffect(() => {
+    if (!firebaseUser?.emailVerified || profileDoc?.role !== UserRole.PRINCIPAL) return;
+    if (syncingLinksRef.current) return;
+
+    const tasks: (() => void)[] = [];
+    const batch = writeBatch(db);
+    let opCount = 0;
+
+    // 1. Sync teacherUids & parentUids onto student docs
+    studentDocs.forEach((stu) => {
+      const matchedTeacherUids = teacherDocs
+        .filter(
+          (t) =>
+            Boolean(t.uid) &&
+            (!t.assignedClasses?.length || t.assignedClasses.includes(stu.className || ''))
+        )
+        .map((t) => t.uid as string)
+        .slice(0, BLUEPRINT_LIMITS.TEACHER_UIDS_MAX);
+
+      const matchedParentUids = parentDocs
+        .filter((p) => Boolean(p.uid) && (p.linkedStudentId === stu.id || p.linkedStudentIds?.includes(stu.id)))
+        .map((p) => p.uid as string)
+        .slice(0, BLUEPRINT_LIMITS.PARENT_UIDS_MAX);
+
+      const prevT = stu.teacherUids || [];
+      const prevP = stu.parentUids || [];
+      const tChanged =
+        matchedTeacherUids.length !== prevT.length ||
+        matchedTeacherUids.some((id) => !prevT.includes(id));
+      const pChanged =
+        matchedParentUids.length !== prevP.length ||
+        matchedParentUids.some((id) => !prevP.includes(id));
+
+      if (tChanged || pChanged) {
+        batch.update(doc(db, 'students', stu.id), {
+          teacherUids: matchedTeacherUids,
+          parentUids: matchedParentUids,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    });
+
+    // 2. Sync classTeacherUid onto classes
+    classes.forEach((cls) => {
+      const t = teacherDocs.find((td) => td.id === cls.classTeacherId);
+      if (t?.uid && cls.classTeacherUid !== t.uid) {
+        batch.update(doc(db, 'classes', cls.id), {
+          classTeacherUid: t.uid,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    });
+
+    // 3. Sync teacherUid onto timetable
+    timetable.forEach((slot) => {
+      const t = teacherDocs.find((td) => td.id === slot.teacherId);
+      if (t?.uid && slot.teacherUid !== t.uid) {
+        batch.update(doc(db, 'timetable', slot.id), {
+          teacherUid: t.uid,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    });
+
+    // 4. Sync studentUid & parentUids onto fees, results, attendance
+    fees.forEach((fee) => {
+      const stu = studentDocs.find((s) => s.id === fee.studentId);
+      if (!stu || fee.status === 'Paid') return;
+      const desiredParents = stu.parentUids || [];
+      const desiredStudentUid = stu.uid || '';
+      const pChanged =
+        desiredParents.length !== (fee.parentUids?.length || 0) ||
+        desiredParents.some((id) => !fee.parentUids?.includes(id));
+      const sChanged = desiredStudentUid && fee.studentUid !== desiredStudentUid;
+      if (pChanged || sChanged) {
+        batch.update(doc(db, 'fees', fee.id), {
+          studentUid: desiredStudentUid,
+          parentUids: desiredParents,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    });
+
+    resultsLoop: for (const m of marks) {
+      const stu = studentDocs.find((s) => s.id === m.studentId);
+      if (!stu) continue resultsLoop;
+      const desiredParents = stu.parentUids || [];
+      const desiredStudentUid = stu.uid || '';
+      const pChanged =
+        desiredParents.length !== (m.parentUids?.length || 0) ||
+        desiredParents.some((id) => !m.parentUids?.includes(id));
+      const sChanged = desiredStudentUid && m.studentUid !== desiredStudentUid;
+      if (pChanged || sChanged) {
+        batch.update(doc(db, 'results', m.id), {
+          studentUid: desiredStudentUid,
+          parentUids: desiredParents,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    }
+
+    attendance.forEach((att) => {
+      const stu = studentDocs.find((s) => s.id === att.studentId);
+      if (!stu) return;
+      const desiredParents = stu.parentUids || [];
+      const desiredStudentUid = stu.uid || '';
+      const pChanged =
+        desiredParents.length !== (att.parentUids?.length || 0) ||
+        desiredParents.some((id) => !att.parentUids?.includes(id));
+      const sChanged = desiredStudentUid && att.studentUid !== desiredStudentUid;
+      if (pChanged || sChanged) {
+        batch.update(doc(db, 'attendance', att.id), {
+          studentUid: desiredStudentUid,
+          parentUids: desiredParents,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+    });
+
+    if (opCount > 0 && opCount <= 400) {
+      syncingLinksRef.current = true;
+      batch
+        .commit()
+        .catch(() => {
+          // Non-fatal background link sync
+        })
+        .finally(() => {
+          syncingLinksRef.current = false;
+        });
+    }
+    tasks.forEach((fn) => fn());
+  }, [firebaseUser, profileDoc, studentDocs, teacherDocs, parentDocs, classes, timetable, fees, marks, attendance]);
+
+  // Helper: refresh /schools/{schoolId}/feeds/{feedType}
+  const syncFeedBundle = useCallback(
+    async (
+      schoolId: string,
+      feedType: 'notices' | 'timetable' | 'homework' | 'classes',
+      items: unknown[]
+    ) => {
+      if (!auth.currentUser || !schoolId || schoolId === 'PLATFORM') return;
+      await setDoc(doc(db, 'schools', schoolId, 'feeds', feedType), {
+        schoolId,
+        feedType,
+        items: items.slice(0, BLUEPRINT_LIMITS.FEED_ITEMS_MAX),
+        updatedByUid: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    []
+  );
+
+  // Write Audit Log safely
+  const writeAuditLog = useCallback(
+    async (action: string, target: string, actorOverride?: { uid: string; id: string; name: string; schoolId?: string; principalUid?: string }) => {
+      const actorUid = actorOverride?.uid || auth.currentUser?.uid;
+      if (!actorUid) return;
+      const logId = `LOG-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+      await setDoc(doc(db, 'logs', logId), {
+        id: logId,
+        schoolId: actorOverride?.schoolId || profileDoc?.schoolId || 'PLATFORM',
+        principalUid: actorOverride?.principalUid || profileDoc?.principalUid || (profileDoc?.role === UserRole.PRINCIPAL ? actorUid : ''),
+        actorUid,
+        actorId: actorOverride?.id || profileDoc?.id || 'USER',
+        actorName: sanitizeString(actorOverride?.name || profileDoc?.name || 'User', BLUEPRINT_LIMITS.USER_NAME_MAX),
+        action: sanitizeString(action, 120),
+        target: sanitizeString(target, 160),
+        timestamp: new Date().toLocaleString(),
+        createdAt: serverTimestamp(),
+      });
+    },
+    [profileDoc]
+  );
+
+  // ============================================================================
+  // AUTH & ONBOARDING ACTIONS
+  // ============================================================================
+
+  const loginWithGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const loginWithEmail = async (email: string, password: string) => {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (!cred.user.emailVerified) {
+        return { ok: true };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const registerWithEmail = async (email: string, password: string, name: string) => {
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (name.trim()) {
+        await updateProfile(cred.user, { displayName: sanitizeString(name, 100) });
+      }
+      await sendEmailVerification(cred.user);
+      return { ok: true, needsVerification: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const sendVerificationEmail = async () => {
+    if (!auth.currentUser) return { ok: false, error: 'Please sign in first.' };
+    try {
+      await sendEmailVerification(auth.currentUser);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const refreshAuthUser = async () => {
+    if (!auth.currentUser) return false;
+    await reload(auth.currentUser);
+    setFirebaseUser({ ...auth.currentUser } as FirebaseUser);
+    return auth.currentUser.emailVerified;
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const claimMemberInvite = async (rawCode: string, rawActivation: string) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      return { ok: false, error: 'Please sign in with a verified account first.' };
+    }
+    const memberCode = sanitizeId(rawCode.toUpperCase());
+    const activationCode = rawActivation.trim().toUpperCase();
+    if (!BLUEPRINT_LIMITS.MEMBER_CODE_PATTERN.test(memberCode)) {
+      return { ok: false, error: 'Enter a valid campus ID (e.g. PRI-001, TCH-001, STD-001, PRT-001).' };
+    }
+    if (activationCode.length < 4) {
+      return { ok: false, error: 'Enter the activation code issued by your Principal or Super Admin.' };
+    }
+
+    try {
+      const enrRef = doc(db, 'enrollments', memberCode);
+      const enrSnap = await getDoc(enrRef);
+      if (!enrSnap.exists()) {
+        return { ok: false, error: `No institutional invitation found for ID "${memberCode}".` };
+      }
+      const enr = enrSnap.data() as EnrollmentDoc;
+      if (enr.claimStatus === 'Claimed') {
+        return { ok: false, error: `Campus ID ${memberCode} has already been claimed.` };
+      }
+
+      const computedHash = await sha256Hex(`${memberCode}:${activationCode}`);
+      if (computedHash !== enr.activationHash) {
+        return { ok: false, error: 'Invalid activation code for this Campus ID.' };
+      }
+
+      const uid = auth.currentUser.uid;
+      const batch = writeBatch(db);
+
+      batch.update(enrRef, {
+        claimStatus: 'Claimed',
+        claimedByUid: uid,
+        claimedHash: computedHash,
+        updatedAt: serverTimestamp(),
+      });
+
+      const userPayload: Record<string, unknown> = {
+        uid,
+        id: memberCode,
+        name: sanitizeString(enr.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+        role: enr.role,
+        schoolId: enr.schoolId,
+        principalUid: enr.principalUid,
+        status: 'Active',
+        mustChangePassword: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (enr.subject) userPayload.subject = enr.subject;
+      if (enr.assignedClasses) userPayload.assignedClasses = enr.assignedClasses;
+      if (enr.className) userPayload.className = enr.className;
+      if (enr.rollNumber) userPayload.rollNumber = enr.rollNumber;
+      if (enr.linkedStudentId) {
+        userPayload.linkedStudentId = enr.linkedStudentId;
+        userPayload.linkedStudentIds = [enr.linkedStudentId];
+      }
+
+      batch.set(doc(db, 'users', uid), userPayload);
+      batch.set(doc(db, 'users', uid, 'private', 'info'), {
+        uid,
+        email: auth.currentUser.email || '',
+        phone: '',
+        schoolId: enr.schoolId,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (enr.role === UserRole.PRINCIPAL) {
+        batch.update(doc(db, 'schools', enr.schoolId), {
+          principalUid: uid,
+          principalName: sanitizeString(enr.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+          status: 'Active',
+          updatedAt: serverTimestamp(),
+        });
+      } else if (enr.role === UserRole.TEACHER) {
+        batch.update(doc(db, 'teachers', memberCode), {
+          teacherUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (enr.role === UserRole.STUDENT) {
+        batch.update(doc(db, 'students', memberCode), {
+          studentUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (enr.role === UserRole.PARENT) {
+        batch.update(doc(db, 'parents', memberCode), {
+          parentUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog('Claimed Campus ID', `${memberCode} (${enr.name})`, {
+        uid,
+        id: memberCode,
+        name: enr.name,
+        schoolId: enr.schoolId,
+        principalUid: enr.principalUid,
+      });
+
+      const claimedAccount: UserAccount = {
+        uid,
+        id: memberCode,
+        email: auth.currentUser.email || '',
+        password: 'Protected',
+        claimStatus: 'Claimed',
+        name: enr.name,
+        role: enr.role,
+        schoolId: enr.schoolId,
+        principalUid: enr.principalUid,
+        subject: enr.subject,
+        assignedClasses: enr.assignedClasses,
+        className: enr.className,
+        rollNumber: enr.rollNumber,
+        linkedStudentId: enr.linkedStudentId,
+        linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : undefined,
+        mustChangePassword: false,
+        status: 'Active',
+        createdAt: todayIsoDate(),
+      };
+
+      return { ok: true, user: claimedAccount };
+    } catch (err) {
+      return { ok: false, error: formatFirestoreErrorMessage(err) };
+    }
+  };
+
+  const registerNewSchoolAndPrincipal: SchoolContextValue['registerNewSchoolAndPrincipal'] = async (input) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      return { ok: false, error: 'Please sign in and verify your email before registering a school.' };
+    }
+
+    const schoolName = sanitizeString(input.schoolName, BLUEPRINT_LIMITS.SCHOOL_NAME_MAX);
+    const city = sanitizeString(input.city, BLUEPRINT_LIMITS.CITY_MAX);
+    const principalName = sanitizeString(input.principalName, BLUEPRINT_LIMITS.USER_NAME_MAX);
+    const phone = sanitizeString(input.phone, BLUEPRINT_LIMITS.PHONE_MAX);
+
+    if (schoolName.length < 2 || city.length < 2 || principalName.length < 2) {
+      return { ok: false, error: 'Please provide valid School Name, City, and Principal Name.' };
+    }
+
+    const uid = auth.currentUser.uid;
+    const schoolId = `SCH-${Date.now().toString(36).toUpperCase()}`;
+    const principalCode = `PRI-${String(Math.floor(100 + Math.random() * 899))}`;
+    const feeMap = { Starter: 7500, Standard: 12000, 'Campus Pro': 18500 };
+    const code = toSchoolCode(schoolName, city);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'schools', schoolId), {
+        id: schoolId,
+        name: schoolName,
+        city,
+        code,
+        ownerUid: uid,
+        principalUid: uid,
+        principalCode,
+        principalName,
+        plan: input.plan,
+        studentCount: 0,
+        teacherCount: 0,
+        attendanceAvg: 0,
+        status: 'Active',
+        monthlyFee: feeMap[input.plan],
+        billingStatus: 'Paid',
+        joinedDate: todayIsoDate(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'users', uid), {
+        uid,
+        id: principalCode,
+        name: principalName,
+        role: UserRole.PRINCIPAL,
+        schoolId,
+        principalUid: uid,
+        status: 'Active',
+        mustChangePassword: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'users', uid, 'private', 'info'), {
+        uid,
+        email: auth.currentUser.email || '',
+        phone,
+        schoolId,
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      await writeAuditLog('Registered School', `${schoolName} (${city})`, {
+        uid,
+        id: principalCode,
+        name: principalName,
+        schoolId,
+        principalUid: uid,
+      });
+
+      const newSchool: School = {
+        id: schoolId,
+        name: schoolName,
+        city,
+        code,
+        ownerUid: uid,
+        principalUid: uid,
+        principalId: principalCode,
+        principalName,
+        plan: input.plan,
+        studentCount: 0,
+        teacherCount: 0,
+        attendanceAvg: 0,
+        status: 'Active',
+        monthlyFee: feeMap[input.plan],
+        billingStatus: 'Paid',
+        joinedDate: todayIsoDate(),
+      };
+
+      const newUser: UserAccount = {
+        uid,
+        id: principalCode,
+        email: auth.currentUser.email || '',
+        password: 'Protected',
+        claimStatus: 'Claimed',
+        name: principalName,
+        role: UserRole.PRINCIPAL,
+        schoolId,
+        principalUid: uid,
+        phone,
+        mustChangePassword: false,
+        status: 'Active',
+        createdAt: todayIsoDate(),
+      };
+
+      return { ok: true, school: newSchool, user: newUser };
+    } catch (err) {
+      return { ok: false, error: formatFirestoreErrorMessage(err) };
+    }
+  };
+
+  const logout = async () => {
+    await signOut(auth);
+  };
+
+  const changePassword = async (_userId: string, newPassword: string) => {
+    if (!auth.currentUser) return { ok: false, error: 'Not signed in.' };
+    try {
+      await updatePassword(auth.currentUser, newPassword);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', auth.currentUser.uid), {
+        mustChangePassword: false,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      await writeAuditLog('Updated Account Password', profileDoc?.id || auth.currentUser.uid);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatAuthError(err) };
+    }
+  };
+
+  const updateUserAvatar = async (file: File): Promise<string> => {
+    if (!auth.currentUser || !profileDoc) {
+      throw new Error('Please sign in first.');
+    }
+    const ext = (file.name.split('.').pop() || 'png').replace(/[^a-zA-Z0-9]/g, '');
+    const url = await uploadFileToStorage(`avatars/${auth.currentUser.uid}/avatar.${ext}`, file, 2 * 1024 * 1024);
+    await setDoc(
+      doc(db, 'users', auth.currentUser.uid),
+      {
+        avatarUrl: url,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return url;
+  };
+
+  // ============================================================================
+  // ID & PASSWORD GENERATION HELPERS
+  // ============================================================================
+
+  const generateNextId = (role: UserRole): string => {
+    const prefix = getRolePrefix(role);
+    const nums = users
+      .filter((u) => u.id.startsWith(`${prefix}-`))
+      .map((u) => parseInt(u.id.split('-')[1] || '0', 10))
+      .filter((n) => !Number.isNaN(n));
+    const nextNum = (nums.length > 0 ? Math.max(...nums) : 0) + 1;
+    return `${prefix}-${String(nextNum).padStart(3, '0')}`;
+  };
+
+  const generateRandomPassword = (role: UserRole): string => {
+    const prefix = getRolePrefix(role);
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    return `${prefix}-${rand}`;
+  };
+
+  const previewNextCredentials = (role: UserRole) => ({
+    id: generateNextId(role),
+    password: generateRandomPassword(role),
+  });
+
+  // ============================================================================
+  // FIRESTORE CRUD MUTATIONS
+  // ============================================================================
+
+  const addAutoUser: SchoolContextValue['addAutoUser'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) {
+      throw new Error('Authentication required.');
+    }
+
+    const memberCode = generateNextId(input.role);
+    const activationCode = generateRandomPassword(input.role);
+    const activationHash = await sha256Hex(`${memberCode}:${activationCode}`);
+    const targetSchoolId = input.schoolId || profileDoc.schoolId;
+    const school = schools.find((s) => s.id === targetSchoolId);
+    const effectivePrincipalUid =
+      input.role === UserRole.PRINCIPAL
+        ? school?.principalUid || auth.currentUser.uid
+        : profileDoc.role === UserRole.PRINCIPAL
+          ? auth.currentUser.uid
+          : school?.principalUid || auth.currentUser.uid;
+
+    const cleanName = sanitizeString(input.name, BLUEPRINT_LIMITS.USER_NAME_MAX);
+    const cleanSubject = sanitizeString(input.subject, BLUEPRINT_LIMITS.SUBJECT_MAX);
+    const cleanClass = sanitizeString(input.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX);
+    const cleanRoll = sanitizeString(input.rollNumber, BLUEPRINT_LIMITS.ROLL_MAX);
+
+    const batch = writeBatch(db);
+
+    const enrollmentPayload: Record<string, unknown> = {
+      memberCode,
+      schoolId: targetSchoolId,
+      principalUid: effectivePrincipalUid,
+      role: input.role,
+      name: cleanName,
+      activationHash,
+      claimStatus: 'Unclaimed',
+      createdByUid: auth.currentUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanSubject) enrollmentPayload.subject = cleanSubject;
+    if (input.assignedClasses?.length) enrollmentPayload.assignedClasses = input.assignedClasses.slice(0, 15);
+    if (cleanClass) enrollmentPayload.className = cleanClass;
+    if (cleanRoll) enrollmentPayload.rollNumber = cleanRoll;
+    if (input.linkedStudentId) enrollmentPayload.linkedStudentId = input.linkedStudentId;
+
+    batch.set(doc(db, 'enrollments', memberCode), enrollmentPayload);
+
+    batch.set(doc(db, 'schools', targetSchoolId, 'inviteSecrets', memberCode), {
+      memberCode,
+      schoolId: targetSchoolId,
+      principalUid: effectivePrincipalUid,
+      activationCode,
+      role: input.role,
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (input.role === UserRole.PRINCIPAL && targetSchoolId) {
+      batch.update(doc(db, 'schools', targetSchoolId), {
+        principalCode: memberCode,
+        principalName: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (input.role === UserRole.TEACHER) {
+      batch.set(doc(db, 'teachers', memberCode), {
+        id: memberCode,
+        schoolId: targetSchoolId,
+        principalUid: effectivePrincipalUid,
+        teacherUid: '',
+        memberCode,
+        name: cleanName,
+        subject: cleanSubject || 'General',
+        assignedClasses: input.assignedClasses || [],
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (school) {
+        batch.update(doc(db, 'schools', targetSchoolId), {
+          teacherCount: (school.teacherCount || teacherDocs.length) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (input.role === UserRole.STUDENT) {
+      const matchedTeacherUids = teacherDocs
+        .filter((t) => Boolean(t.uid) && (!t.assignedClasses?.length || t.assignedClasses.includes(cleanClass)))
+        .map((t) => t.uid as string)
+        .slice(0, BLUEPRINT_LIMITS.TEACHER_UIDS_MAX);
+
+      batch.set(doc(db, 'students', memberCode), {
+        id: memberCode,
+        schoolId: targetSchoolId,
+        principalUid: effectivePrincipalUid,
+        studentUid: '',
+        teacherUids: matchedTeacherUids,
+        parentUids: [],
+        memberCode,
+        name: cleanName,
+        className: cleanClass || 'Unassigned',
+        rollNumber: cleanRoll || memberCode,
+        attendancePercent: 100,
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (school) {
+        batch.update(doc(db, 'schools', targetSchoolId), {
+          studentCount: (school.studentCount || studentDocs.length) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (input.role === UserRole.PARENT && input.linkedStudentId) {
+      batch.set(doc(db, 'parents', memberCode), {
+        id: memberCode,
+        schoolId: targetSchoolId,
+        principalUid: effectivePrincipalUid,
+        parentUid: '',
+        memberCode,
+        name: cleanName,
+        linkedStudentId: input.linkedStudentId,
+        linkedStudentIds: [input.linkedStudentId],
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    await writeAuditLog(`Created ${input.role}`, `${memberCode} (${cleanName})`);
+
+    return {
+      id: memberCode,
+      password: activationCode,
+      claimStatus: 'Unclaimed',
+      name: cleanName,
+      role: input.role,
+      schoolId: targetSchoolId,
+      principalUid: effectivePrincipalUid,
+      phone: input.phone || '',
+      subject: cleanSubject || undefined,
+      assignedClasses: input.assignedClasses,
+      className: cleanClass || undefined,
+      rollNumber: cleanRoll || undefined,
+      attendancePercent: input.role === UserRole.STUDENT ? 100 : undefined,
+      linkedStudentId: input.linkedStudentId,
+      linkedStudentIds: input.linkedStudentId ? [input.linkedStudentId] : undefined,
+      mustChangePassword: true,
+      status: 'Active',
+      createdAt: todayIsoDate(),
+    };
+  };
+
+  const addSchool: SchoolContextValue['addSchool'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) {
+      throw new Error('Authentication required.');
+    }
+    const cleanName = sanitizeString(input.name, BLUEPRINT_LIMITS.SCHOOL_NAME_MAX);
+    const cleanCity = sanitizeString(input.city, BLUEPRINT_LIMITS.CITY_MAX);
+    const schoolId = `SCH-${String(schools.length + 1).padStart(3, '0')}-${Math.floor(10 + Math.random() * 89)}`;
+    const feeMap = { Starter: 7500, Standard: 12000, 'Campus Pro': 18500 };
+    const code = toSchoolCode(cleanName, cleanCity);
+
+    await setDoc(doc(db, 'schools', schoolId), {
+      id: schoolId,
+      name: cleanName,
+      city: cleanCity,
+      code,
+      ownerUid: auth.currentUser.uid,
+      principalUid: '',
+      principalCode: '',
+      principalName: 'Unassigned',
+      plan: input.plan,
+      studentCount: 0,
+      teacherCount: 0,
+      attendanceAvg: 0,
+      status: 'Active',
+      monthlyFee: feeMap[input.plan],
+      billingStatus: 'Paid',
+      joinedDate: todayIsoDate(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await writeAuditLog('Registered School', `${cleanName} (${cleanCity})`);
+
+    return {
+      id: schoolId,
+      name: cleanName,
+      city: cleanCity,
+      code,
+      ownerUid: auth.currentUser.uid,
+      principalName: 'Unassigned',
+      plan: input.plan,
+      studentCount: 0,
+      teacherCount: 0,
+      attendanceAvg: 0,
+      status: 'Active',
+      monthlyFee: feeMap[input.plan],
+      billingStatus: 'Paid',
+      joinedDate: todayIsoDate(),
+    };
+  };
+
+  const toggleSchoolStatus = async (schoolId: string) => {
+    const target = schools.find((s) => s.id === schoolId);
+    if (!target) return;
+    const nextStatus = target.status === 'Active' ? 'Suspended' : 'Active';
+    await setDoc(
+      doc(db, 'schools', schoolId),
+      { status: nextStatus, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    await writeAuditLog(`Set School ${nextStatus}`, `${target.name} (${schoolId})`);
+  };
+
+  const markSchoolBillingPaid = async (schoolId: string) => {
+    const target = schools.find((s) => s.id === schoolId);
+    if (!target) return;
+    await setDoc(
+      doc(db, 'schools', schoolId),
+      { billingStatus: 'Paid', updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    await writeAuditLog('Marked Billing Paid', `${target.name} (${schoolId})`);
+  };
+
+  const submitResetRequest = async (rawId: string, reason: string) => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'Please sign in first to submit an institutional reset request.' };
+    }
+    const cleanId = sanitizeId(rawId.toUpperCase());
+    if (!BLUEPRINT_LIMITS.MEMBER_CODE_PATTERN.test(cleanId)) {
+      return { ok: false, error: 'Enter a valid User ID (e.g. STD-001, TCH-001, PRT-001, or PRI-001).' };
+    }
+    const targetRole = detectRoleFromId(cleanId);
+    if (!targetRole || targetRole === UserRole.SUPER_ADMIN) {
+      return { ok: false, error: 'Super Admin accounts use Firebase Email recovery.' };
+    }
+
+    try {
+      const enrSnap = await getDoc(doc(db, 'enrollments', cleanId));
+      const matchedUser = users.find((u) => u.id === cleanId);
+      const targetSchoolId = enrSnap.exists()
+        ? String(enrSnap.data().schoolId)
+        : matchedUser?.schoolId || profileDoc?.schoolId;
+
+      if (!targetSchoolId || targetSchoolId === 'PLATFORM') {
+        return { ok: false, error: `User ID "${cleanId}" was not found.` };
+      }
+
+      const targetName = enrSnap.exists()
+        ? String(enrSnap.data().name)
+        : matchedUser?.name || cleanId;
+      const targetPrincipalUid = enrSnap.exists()
+        ? String(enrSnap.data().principalUid || '')
+        : matchedUser?.principalUid || '';
+
+      const authorityRole =
+        targetRole === UserRole.PRINCIPAL ? UserRole.SUPER_ADMIN : UserRole.PRINCIPAL;
+      const reqId = `RST-${Date.now()}`;
+
+      await setDoc(doc(db, 'resetRequests', reqId), {
+        id: reqId,
+        schoolId: targetSchoolId,
+        principalUid: targetPrincipalUid,
+        requestedByUid: auth.currentUser.uid,
+        userId: cleanId,
+        userName: targetName,
+        targetRole,
+        authorityRole,
+        reason: sanitizeString(reason || 'Password reset requested', BLUEPRINT_LIMITS.REASON_MAX),
+        status: 'Pending',
+        requestedAt: new Date().toLocaleString(),
+        createdAt: serverTimestamp(),
+      });
+
+      return {
+        ok: true,
+        authority: authorityRole === UserRole.SUPER_ADMIN ? 'Super Admin' : 'School Principal',
+      };
+    } catch (err) {
+      return { ok: false, error: formatFirestoreErrorMessage(err) };
+    }
+  };
+
+  const regenerateActivationCode = async (
+    memberCode: string,
+    targetRole: UserRole,
+    schoolId: string,
+    principalUid: string,
+    userName: string
+  ) => {
+    const newCode = generateRandomPassword(targetRole);
+    const newHash = await sha256Hex(`${memberCode}:${newCode}`);
+    const batch = writeBatch(db);
+
+    batch.set(
+      doc(db, 'enrollments', memberCode),
+      {
+        activationHash: newHash,
+        claimStatus: 'Unclaimed',
+        claimedByUid: '',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    batch.set(doc(db, 'schools', schoolId, 'inviteSecrets', memberCode), {
+      memberCode,
+      schoolId,
+      principalUid,
+      activationCode: newCode,
+      role: targetRole,
+      name: sanitizeString(userName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return newCode;
+  };
+
+  const approvePasswordReset = async (requestId: string) => {
+    const req = resetRequests.find((r) => r.id === requestId);
+    if (!req || !req.schoolId) return null;
+    const newCode = await regenerateActivationCode(
+      req.userId,
+      req.targetRole,
+      req.schoolId,
+      req.principalUid || auth.currentUser?.uid || '',
+      req.userName
+    );
+    await setDoc(
+      doc(db, 'resetRequests', requestId),
+      { status: 'Completed', resolvedAt: serverTimestamp() },
+      { merge: true }
+    );
+    await writeAuditLog('Approved Campus Reset', `${req.userId} (${req.userName})`);
+    return { userId: req.userId, newPassword: newCode };
+  };
+
+  const directResetUserPassword = async (userId: string) => {
+    const user = users.find((u) => u.id === userId);
+    if (!user || user.role === UserRole.SUPER_ADMIN) return null;
+    const newCode = await regenerateActivationCode(
+      user.id,
+      user.role,
+      user.schoolId,
+      user.principalUid || auth.currentUser?.uid || '',
+      user.name
+    );
+    await writeAuditLog('Direct Campus Code Reset', `${user.id} (${user.name})`);
+    return { userId: user.id, newPassword: newCode };
+  };
+
+  const markClassAttendance: SchoolContextValue['markClassAttendance'] = async (
+    className,
+    date,
+    records
+  ) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const batch = writeBatch(db);
+
+    records.forEach((r) => {
+      const stu = studentDocs.find((s) => s.id === r.studentId);
+      const entryId = sanitizeId(`ATT-${date}-${r.studentId}`);
+      batch.set(doc(db, 'attendance', entryId), {
+        id: entryId,
+        schoolId,
+        principalUid,
+        studentId: r.studentId,
+        studentUid: stu?.uid || '',
+        parentUids: stu?.parentUids || [],
+        studentName: sanitizeString(r.studentName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+        className: sanitizeString(className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+        date,
+        status: r.status,
+        markedBy: profileDoc.id,
+        markedByUid: auth.currentUser!.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const presentCount = records.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+    const pct = records.length ? Math.round((presentCount / records.length) * 100) : 0;
+
+    const targetClass = classes.find((c) => c.name === className);
+    if (targetClass) {
+      batch.set(
+        doc(db, 'classes', targetClass.id),
+        { attendanceToday: pct, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+    }
+
+    await batch.commit();
+
+    if (targetClass) {
+      const nextClasses = classes.map((c) => (c.id === targetClass.id ? { ...c, attendanceToday: pct } : c));
+      await syncFeedBundle(schoolId, 'classes', nextClasses);
+    }
+  };
+
+  const addHomework: SchoolContextValue['addHomework'] = async (item, attachmentFile) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const hwId = `HW-${Date.now()}`;
+
+    let attachmentUrl = '';
+    if (attachmentFile) {
+      const safeName = attachmentFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      attachmentUrl = await uploadFileToStorage(
+        `schools/${schoolId}/homework/${hwId}/${safeName}`,
+        attachmentFile,
+        5 * 1024 * 1024
+      );
+    }
+
+    const newHw: HomeworkItem = {
+      id: hwId,
+      schoolId,
+      principalUid,
+      className: sanitizeString(item.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      subject: sanitizeString(item.subject, BLUEPRINT_LIMITS.SUBJECT_MAX),
+      title: sanitizeString(item.title, BLUEPRINT_LIMITS.TITLE_MAX),
+      description: sanitizeString(item.description, BLUEPRINT_LIMITS.DESCRIPTION_MAX),
+      dueDate: item.dueDate,
+      attachmentUrl: attachmentUrl || undefined,
+      assignedBy: sanitizeString(item.assignedBy || profileDoc.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      assignedByUid: auth.currentUser.uid,
+      assignedDate: todayIsoDate(),
+      completedByStudentIds: [],
+    };
+
+    await setDoc(doc(db, 'homework', hwId), {
+      id: newHw.id,
+      schoolId,
+      principalUid,
+      className: newHw.className,
+      subject: newHw.subject,
+      title: newHw.title,
+      description: newHw.description,
+      dueDate: newHw.dueDate,
+      attachmentUrl: attachmentUrl || '',
+      assignedBy: newHw.assignedBy,
+      assignedByUid: auth.currentUser.uid,
+      assignedDate: newHw.assignedDate,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncFeedBundle(schoolId, 'homework', [newHw, ...homework]);
+  };
+
+  const toggleHomeworkComplete = async (homeworkId: string, studentId: string) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const prevDone = (submittedHomeworkIds[homeworkId] || []).includes(studentId);
+    const nextDone = !prevDone;
+
+    await setDoc(doc(db, 'homework', homeworkId, 'submissions', auth.currentUser.uid), {
+      studentUid: auth.currentUser.uid,
+      studentId,
+      schoolId: profileDoc.schoolId,
+      completed: nextDone,
+      submittedAt: serverTimestamp(),
+    });
+
+    setSubmittedHomeworkIds((prev) => ({
+      ...prev,
+      [homeworkId]: nextDone ? [studentId] : [],
+    }));
+  };
+
+  const upsertExamMark: SchoolContextValue['upsertExamMark'] = async (mark) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const stu = studentDocs.find((s) => s.id === mark.studentId);
+
+    const existing = marks.find(
+      (m) =>
+        m.studentId === mark.studentId &&
+        m.subject === mark.subject &&
+        m.examName === mark.examName
+    );
+    const resId = existing?.id || sanitizeId(`MRK-${mark.studentId}-${mark.subject}-${Date.now()}`);
+
+    await setDoc(
+      doc(db, 'results', resId),
+      {
+        id: resId,
+        schoolId,
+        principalUid,
+        examName: sanitizeString(mark.examName, 120),
+        studentId: mark.studentId,
+        studentUid: stu?.uid || '',
+        parentUids: stu?.parentUids || [],
+        studentName: sanitizeString(mark.studentName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+        className: sanitizeString(mark.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+        subject: sanitizeString(mark.subject, BLUEPRINT_LIMITS.SUBJECT_MAX),
+        obtained: Number(mark.obtained),
+        total: Number(mark.total),
+        grade: sanitizeString(mark.grade, 8),
+        remarks: sanitizeString(mark.remarks, BLUEPRINT_LIMITS.REMARKS_MAX),
+        gradedByUid: auth.currentUser.uid,
+        createdAt: existing ? serverTimestamp() : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  };
+
+  const payFeeChallan = async (feeId: string, method: PaymentRecord['method'] = 'Online') => {
+    if (!auth.currentUser || !profileDoc) return;
+    const target = fees.find((f) => f.id === feeId);
+    if (!target || target.status === 'Paid') return;
+
+    const paymentId = `PAY-${Date.now()}`;
+    const paidDate = todayIsoDate();
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'fees', feeId), {
+      status: 'Paid',
+      paidAt: paidDate,
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'payments', paymentId), {
+      id: paymentId,
+      schoolId: target.schoolId || profileDoc.schoolId,
+      principalUid: target.principalUid || profileDoc.principalUid || auth.currentUser.uid,
+      feeId,
+      invoiceNo: target.invoiceNo,
+      studentId: target.studentId,
+      studentUid: target.studentUid || '',
+      parentUids: target.parentUids || [],
+      studentName: target.studentName,
+      amount: target.amount,
+      method,
+      paidByUid: auth.currentUser.uid,
+      status: 'Completed',
+      paidAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  };
+
+  const createFeeChallan: SchoolContextValue['createFeeChallan'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const student = users.find((u) => u.id === input.studentId) || studentDocs.find((s) => s.id === input.studentId);
+    if (!student) return;
+
+    const feeId = `FEE-${Date.now()}`;
+    const invoiceNo = `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+
+    await setDoc(doc(db, 'fees', feeId), {
+      id: feeId,
+      schoolId,
+      principalUid,
+      invoiceNo,
+      studentId: student.id,
+      studentUid: student.uid || '',
+      parentUids: student.parentUids || [],
+      studentName: sanitizeString(student.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      className: sanitizeString(student.className || 'General', BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      month: sanitizeString(input.month, 40),
+      amount: Number(input.amount),
+      dueDate: input.dueDate,
+      status: 'Pending',
+      createdByUid: auth.currentUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  const addNotice: SchoolContextValue['addNotice'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const noticeId = `NOT-${Date.now()}`;
+    const today = todayIsoDate();
+
+    const newNotice: NoticeItem = {
+      id: noticeId,
+      schoolId,
+      principalUid,
+      title: sanitizeString(input.title, BLUEPRINT_LIMITS.TITLE_MAX),
+      body: sanitizeString(input.body, BLUEPRINT_LIMITS.NOTICE_BODY_MAX),
+      audience: input.audience,
+      authorUid: auth.currentUser.uid,
+      authorName: sanitizeString(profileDoc.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      authorRole: profileDoc.role,
+      date: today,
+      priority: input.priority,
+    };
+
+    await setDoc(doc(db, 'announcements', noticeId), {
+      ...newNotice,
+      createdAt: serverTimestamp(),
+    });
+
+    if (schoolId !== 'PLATFORM') {
+      await syncFeedBundle(schoolId, 'notices', [newNotice, ...notices]);
+    }
+  };
+
+  const sendMessage: SchoolContextValue['sendMessage'] = async (
+    toId,
+    toName,
+    text,
+    studentContext,
+    toUid
+  ) => {
+    if (!auth.currentUser || !profileDoc || !text.trim()) return;
+    const recipientUid = toUid || users.find((u) => u.id === toId)?.uid;
+    if (!recipientUid) {
+      throw new Error('Recipient has not linked their verified ApnaSchool account yet.');
+    }
+
+    const msgId = `MSG-${Date.now()}`;
+    await setDoc(doc(db, 'messages', msgId), {
+      id: msgId,
+      schoolId: profileDoc.schoolId,
+      principalUid: profileDoc.principalUid || '',
+      participantUids: [auth.currentUser.uid, recipientUid],
+      fromUid: auth.currentUser.uid,
+      fromId: profileDoc.id,
+      fromName: sanitizeString(profileDoc.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      fromRole: profileDoc.role,
+      toId: sanitizeString(toId, 32),
+      toUid: recipientUid,
+      toName: sanitizeString(toName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+      studentContext: sanitizeString(studentContext, 140),
+      text: sanitizeString(text, BLUEPRINT_LIMITS.MESSAGE_MAX),
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      createdAt: serverTimestamp(),
+    });
+  };
+
+  const addClassRoom: SchoolContextValue['addClassRoom'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const teacher = users.find((u) => u.id === input.classTeacherId);
+    const clsId = `CLS-${Date.now()}`;
+
+    const cls: ClassRoom = {
+      id: clsId,
+      schoolId,
+      principalUid,
+      name: sanitizeString(input.name, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      grade: sanitizeString(input.grade || '10', 16),
+      section: sanitizeString(input.section || 'A', 16),
+      classTeacherId: input.classTeacherId || '',
+      classTeacherUid: teacher?.uid || '',
+      classTeacherName: teacher?.name || 'Unassigned',
+      room: sanitizeString(input.room || 'Room 101', BLUEPRINT_LIMITS.ROOM_MAX),
+      studentCount: 0,
+      attendanceToday: 0,
+    };
+
+    await setDoc(doc(db, 'classes', clsId), {
+      ...cls,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncFeedBundle(schoolId, 'classes', [...classes, cls]);
+  };
+
+  const addTimetableSlot: SchoolContextValue['addTimetableSlot'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const teacher = users.find((u) => u.id === input.teacherId);
+    const slotId = `TT-${Date.now()}`;
+
+    const slot: TimetableSlot = {
+      id: slotId,
+      schoolId,
+      principalUid,
+      day: input.day,
+      period: Number(input.period) || 1,
+      time: sanitizeString(input.time, 32),
+      className: sanitizeString(input.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      subject: sanitizeString(input.subject, BLUEPRINT_LIMITS.SUBJECT_MAX),
+      teacherId: input.teacherId || '',
+      teacherUid: teacher?.uid || '',
+      teacherName: teacher?.name || 'Faculty',
+      room: sanitizeString(input.room || 'Room 101', BLUEPRINT_LIMITS.ROOM_MAX),
+    };
+
+    await setDoc(doc(db, 'timetable', slotId), {
+      ...slot,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncFeedBundle(schoolId, 'timetable', [...timetable, slot]);
+  };
+
+  const updatePlatformSettings = async (settings: PlatformSettings) => {
+    if (!auth.currentUser) return;
+    await setDoc(doc(db, 'settings', 'global'), {
+      academicYear: sanitizeString(settings.academicYear, 32),
+      supportEmail: sanitizeString(settings.supportEmail, 120),
+      autoPrefixEnabled: Boolean(settings.autoPrefixEnabled),
+      updatedByUid: auth.currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog('Updated Platform Settings', settings.academicYear);
+  };
+
+  const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
+  const needsOnboarding = Boolean(firebaseUser && firebaseUser.emailVerified && !profileDoc && !loadingData);
+  const currentUser = useMemo<UserAccount | null>(() => {
+    if (!profileDoc) return null;
+    return {
+      ...profileDoc,
+      phone: privatePhone || profileDoc.phone,
+    };
+  }, [profileDoc, privatePhone]);
+
+  return (
+    <SchoolContext.Provider
+      value={{
+        authReady,
+        loadingData,
+        firebaseUser,
+        currentUser,
+        needsEmailVerification,
+        needsOnboarding,
+        schools,
+        users,
+        classes,
+        subjects,
+        timetable,
+        attendance,
+        homework: enrichedHomework,
+        exams,
+        marks,
+        fees,
+        payments,
+        notices,
+        messages,
+        resetRequests,
+        logs,
+        platformSettings,
+        loginWithGoogle,
+        loginWithEmail,
+        registerWithEmail,
+        sendVerificationEmail,
+        refreshAuthUser,
+        sendPasswordReset,
+        claimMemberInvite,
+        registerNewSchoolAndPrincipal,
+        logout,
+        changePassword,
+        updateUserAvatar,
+        previewNextCredentials,
+        addAutoUser,
+        addSchool,
+        toggleSchoolStatus,
+        markSchoolBillingPaid,
+        submitResetRequest,
+        approvePasswordReset,
+        directResetUserPassword,
+        markClassAttendance,
+        addHomework,
+        toggleHomeworkComplete,
+        upsertExamMark,
+        payFeeChallan,
+        createFeeChallan,
+        addNotice,
+        sendMessage,
+        addClassRoom,
+        addTimetableSlot,
+        updatePlatformSettings,
+      }}
+    >
+      {children}
+    </SchoolContext.Provider>
+  );
+};
+
+export function useSchool() {
+  const ctx = useContext(SchoolContext);
+  if (!ctx) throw new Error('useSchool must be used within SchoolProvider');
+  return ctx;
+}

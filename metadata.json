@@ -1,0 +1,6 @@
+{
+  "name": "ApnaSchool",
+  "description": "Complete School Management System for Super Admin, Principals, Teachers, Students, and Parents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
