@@ -16,6 +16,9 @@ import {
   Home,
   ClipboardCheck,
   Award,
+  CalendarCheck,
+  Wallet,
+  ClipboardList,
   Calendar,
   MessageSquare,
   User,
@@ -625,6 +628,9 @@ const ApnaSchoolRouter: React.FC = () => {
     const navItems: NavItem[] = [
       { id: 'pr-dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'Overview' },
       { id: 'pr-teachers', label: 'Teachers', icon: Users, section: 'People & Admissions' },
+      { id: 'pr-staff-attendance', label: 'Staff Attendance', icon: CalendarCheck, section: 'People & Admissions' },
+      { id: 'pr-payroll', label: 'Payroll', icon: Wallet, section: 'Academics & Finance' },
+      { id: 'pr-homework', label: 'School Homework', icon: ClipboardList, section: 'Academics & Finance' },
       { id: 'pr-students', label: 'Students', icon: GraduationCap, section: 'People & Admissions' },
       { id: 'pr-parents', label: 'Parents', icon: UserCheck, section: 'People & Admissions' },
       { id: 'pr-classes', label: 'Classes & Timetable', icon: BookOpen, section: 'Academics & Finance' },
@@ -637,6 +643,8 @@ const ApnaSchoolRouter: React.FC = () => {
       { id: 'pr-dashboard', label: 'Home', icon: Home },
       { id: 'pr-students', label: 'Students', icon: GraduationCap },
       { id: 'pr-teachers', label: 'Teachers', icon: Users },
+      { id: 'pr-staff-attendance', label: 'Staff Attend', icon: CalendarCheck },
+      { id: 'pr-payroll', label: 'Payroll', icon: Wallet },
       { id: 'pr-fees', label: 'Fees', icon: CreditCard },
     ];
 
