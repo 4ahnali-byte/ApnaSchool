@@ -1358,7 +1358,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (linkedIds.length) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'students'), where('id', 'in', linkedIds)),
+            query(collection(db, 'students'), where('parentUids', 'array-contains', uid)),
             (snap) => {
               setStudentDocs(snap.docs.map((studentSnap) => {
                 const x = studentSnap.data();
@@ -1420,31 +1420,32 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!firebaseUser?.emailVerified || !profileDoc) return;
     if (profileDoc.role !== UserRole.STUDENT && profileDoc.role !== UserRole.PARENT) return;
-    const targetStudentId =
-      profileDoc.role === UserRole.STUDENT ? profileDoc.id : (profileDoc.linkedStudentIds?.[0] || profileDoc.linkedStudentId);
-    const targetUid =
-      profileDoc.role === UserRole.STUDENT
-        ? firebaseUser.uid
-        : studentDocs.find((s) => s.id === targetStudentId)?.uid;
+    const targetStudentIds = profileDoc.role === UserRole.STUDENT
+      ? [profileDoc.id]
+      : Array.from(new Set([...(profileDoc.linkedStudentIds || []), ...(profileDoc.linkedStudentId ? [profileDoc.linkedStudentId] : [])])).slice(0, 6);
+    const targets = targetStudentIds.map((studentId) => ({
+      studentId,
+      uid: profileDoc.role === UserRole.STUDENT ? firebaseUser.uid : studentDocs.find((student) => student.id === studentId)?.uid,
+    })).filter((item): item is { studentId: string; uid: string } => Boolean(item.uid));
 
-    if (!targetStudentId || !targetUid || homework.length === 0) return;
+    if (targets.length === 0 || homework.length === 0) return;
 
     let cancelled = false;
-    Promise.all(
-      homework.map(async (hw) => {
+    Promise.all(homework.map(async (hw) => {
+      const completedIds: string[] = [];
+      await Promise.all(targets.map(async (target) => {
         try {
-          const subSnap = await getDoc(doc(db, 'homework', hw.id, 'submissions', targetUid));
-          return { hwId: hw.id, completed: subSnap.exists() && subSnap.data().completed === true };
+          const subSnap = await getDoc(doc(db, 'homework', hw.id, 'submissions', target.uid));
+          if (subSnap.exists() && subSnap.data().completed === true) completedIds.push(target.studentId);
         } catch {
-          return { hwId: hw.id, completed: false };
+          // A missing or inaccessible submission is treated as not completed.
         }
-      })
-    ).then((results) => {
+      }));
+      return { hwId: hw.id, completedIds };
+    })).then((results) => {
       if (cancelled) return;
       const map: Record<string, string[]> = {};
-      results.forEach((r) => {
-        map[r.hwId] = r.completed ? [targetStudentId] : [];
-      });
+      results.forEach((result) => { map[result.hwId] = result.completedIds; });
       setSubmittedHomeworkIds(map);
     });
 
