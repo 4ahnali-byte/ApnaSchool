@@ -159,6 +159,7 @@ interface EnrollmentDoc {
   className?: string;
   rollNumber?: string;
   linkedStudentId?: string;
+  linkedStudentIds?: string[];
   createdAt?: unknown;
 }
 
@@ -229,7 +230,9 @@ interface SchoolContextValue {
     className?: string;
     rollNumber?: string;
     linkedStudentId?: string;
+    linkedStudentIds?: string[];
   }) => Promise<UserAccount>;
+  updateParentChildren: (parentId: string, studentIds: string[]) => Promise<void>;
   addSchool: (input: { name: string; city: string; plan: School['plan'] }) => Promise<School>;
   toggleSchoolStatus: (schoolId: string) => Promise<void>;
   markSchoolBillingPaid: (schoolId: string) => Promise<void>;
@@ -373,8 +376,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         assignedClasses: enr.assignedClasses ?? existing?.assignedClasses,
         className: enr.className ?? existing?.className,
         rollNumber: enr.rollNumber ?? existing?.rollNumber,
-        linkedStudentId: enr.linkedStudentId ?? existing?.linkedStudentId,
-        linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : existing?.linkedStudentIds,
+        linkedStudentId: (enr.linkedStudentIds?.[0] || enr.linkedStudentId) ?? existing?.linkedStudentId,
+        linkedStudentIds: enr.linkedStudentIds?.length ? enr.linkedStudentIds : (enr.linkedStudentId ? [enr.linkedStudentId] : existing?.linkedStudentIds),
         claimStatus: enr.claimStatus,
         password: secret || (enr.claimStatus === 'Claimed' ? 'Claimed' : 'Protected'),
         mustChangePassword: enr.claimStatus === 'Unclaimed',
@@ -1351,16 +1354,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     // PARENT SPECIFIC LISTENERS
     if (role === UserRole.PARENT) {
-      const linkedId = profileDoc.linkedStudentId;
-      if (linkedId) {
+      const linkedIds = Array.from(new Set([...(profileDoc.linkedStudentIds || []), ...(profileDoc.linkedStudentId ? [profileDoc.linkedStudentId] : [])])).slice(0, 6);
+      if (linkedIds.length) {
         unsubs.push(
           onSnapshot(
-            doc(db, 'students', linkedId),
+            query(collection(db, 'students'), where('id', 'in', linkedIds)),
             (snap) => {
-              if (snap.exists()) {
-                const x = snap.data();
-                setStudentDocs([
-                  {
+              setStudentDocs(snap.docs.map((studentSnap) => {
+                const x = studentSnap.data();
+                return {
                     id: x.id,
                     uid: x.studentUid,
                     password: 'Protected',
@@ -1376,9 +1378,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     mustChangePassword: false,
                     status: x.status || 'Active',
                     createdAt: formatTs(x.createdAt),
-                  },
-                ]);
-              }
+                } as UserAccount;
+              }));
             },
             () => {}
           )
@@ -1420,7 +1421,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!firebaseUser?.emailVerified || !profileDoc) return;
     if (profileDoc.role !== UserRole.STUDENT && profileDoc.role !== UserRole.PARENT) return;
     const targetStudentId =
-      profileDoc.role === UserRole.STUDENT ? profileDoc.id : profileDoc.linkedStudentId;
+      profileDoc.role === UserRole.STUDENT ? profileDoc.id : (profileDoc.linkedStudentIds?.[0] || profileDoc.linkedStudentId);
     const targetUid =
       profileDoc.role === UserRole.STUDENT
         ? firebaseUser.uid
@@ -1752,9 +1753,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (enr.assignedClasses) userPayload.assignedClasses = enr.assignedClasses;
       if (enr.className) userPayload.className = enr.className;
       if (enr.rollNumber) userPayload.rollNumber = enr.rollNumber;
-      if (enr.linkedStudentId) {
-        userPayload.linkedStudentId = enr.linkedStudentId;
-        userPayload.linkedStudentIds = [enr.linkedStudentId];
+      const linkedStudentIds = Array.from(new Set([...(enr.linkedStudentIds || []), ...(enr.linkedStudentId ? [enr.linkedStudentId] : [])])).slice(0, 6);
+      if (enr.role === UserRole.PARENT && linkedStudentIds.length) {
+        userPayload.linkedStudentId = linkedStudentIds[0];
+        userPayload.linkedStudentIds = linkedStudentIds;
       }
 
       batch.set(doc(db, 'users', uid), userPayload);
@@ -1786,6 +1788,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (enr.role === UserRole.PARENT) {
         batch.update(doc(db, 'parents', memberCode), {
           parentUid: uid,
+          linkedStudentId: enr.linkedStudentIds?.[0] || enr.linkedStudentId || '',
+          linkedStudentIds: enr.linkedStudentIds?.length ? enr.linkedStudentIds : (enr.linkedStudentId ? [enr.linkedStudentId] : []),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1813,8 +1817,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         assignedClasses: enr.assignedClasses,
         className: enr.className,
         rollNumber: enr.rollNumber,
-        linkedStudentId: enr.linkedStudentId,
-        linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : undefined,
+        linkedStudentId: enr.linkedStudentIds?.[0] || enr.linkedStudentId,
+        linkedStudentIds: enr.linkedStudentIds?.length ? enr.linkedStudentIds : (enr.linkedStudentId ? [enr.linkedStudentId] : undefined),
         mustChangePassword: false,
         status: 'Active',
         createdAt: todayIsoDate(),
@@ -2047,7 +2051,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (input.assignedClasses?.length) enrollmentPayload.assignedClasses = input.assignedClasses.slice(0, 15);
     if (cleanClass) enrollmentPayload.className = cleanClass;
     if (cleanRoll) enrollmentPayload.rollNumber = cleanRoll;
-    if (input.linkedStudentId) enrollmentPayload.linkedStudentId = input.linkedStudentId;
+    const linkedStudentIds = Array.from(new Set([...(input.linkedStudentIds || []), ...(input.linkedStudentId ? [input.linkedStudentId] : [])])).slice(0, 6);
+    if (linkedStudentIds.length) {
+      enrollmentPayload.linkedStudentIds = linkedStudentIds;
+      enrollmentPayload.linkedStudentId = linkedStudentIds[0];
+    }
 
     batch.set(doc(db, 'enrollments', memberCode), enrollmentPayload);
 
@@ -2115,7 +2123,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
       }
-    } else if (input.role === UserRole.PARENT && input.linkedStudentId) {
+    } else if (input.role === UserRole.PARENT && linkedStudentIds.length) {
       batch.set(doc(db, 'parents', memberCode), {
         id: memberCode,
         schoolId: targetSchoolId,
@@ -2123,8 +2131,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         parentUid: '',
         memberCode,
         name: cleanName,
-        linkedStudentId: input.linkedStudentId,
-        linkedStudentIds: [input.linkedStudentId],
+        linkedStudentId: linkedStudentIds[0],
+        linkedStudentIds,
         status: 'Active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2148,12 +2156,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       className: cleanClass || undefined,
       rollNumber: cleanRoll || undefined,
       attendancePercent: input.role === UserRole.STUDENT ? 100 : undefined,
-      linkedStudentId: input.linkedStudentId,
-      linkedStudentIds: input.linkedStudentId ? [input.linkedStudentId] : undefined,
+      linkedStudentId: linkedStudentIds[0],
+      linkedStudentIds: linkedStudentIds.length ? linkedStudentIds : undefined,
       mustChangePassword: true,
       status: 'Active',
       createdAt: todayIsoDate(),
     };
+  };
+
+  const updateParentChildren: SchoolContextValue['updateParentChildren'] = async (parentId, studentIds) => {
+    if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can edit parent links.');
+    const parent = users.find((u) => u.id === parentId && u.role === UserRole.PARENT && u.schoolId === profileDoc.schoolId);
+    const normalized = Array.from(new Set(studentIds)).filter((id) => studentDocs.some((stu) => stu.id === id && stu.schoolId === profileDoc.schoolId)).slice(0, 6);
+    if (!parent || normalized.length === 0) throw new Error('Select at least one student from this school.');
+    const linkedStudentId = normalized[0];
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'parents', parentId), { linkedStudentId, linkedStudentIds: normalized, updatedAt: serverTimestamp() }, { merge: true });
+    if (parent.uid) batch.set(doc(db, 'users', parent.uid), { linkedStudentId, linkedStudentIds: normalized, updatedAt: serverTimestamp() }, { merge: true });
+    const enrSnap = await getDoc(doc(db, 'enrollments', parentId));
+    if (enrSnap.exists()) batch.set(doc(db, 'enrollments', parentId), { linkedStudentId, linkedStudentIds: normalized, updatedAt: serverTimestamp() }, { merge: true });
+    await batch.commit();
+    await writeAuditLog('Updated Parent Linked Children', `${parentId} · ${normalized.join(', ')}`);
   };
 
   const addSchool: SchoolContextValue['addSchool'] = async (input) => {
@@ -2813,6 +2836,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateUserAvatar,
         previewNextCredentials,
         addAutoUser,
+        updateParentChildren,
         addSchool,
         toggleSchoolStatus,
         markSchoolBillingPaid,
