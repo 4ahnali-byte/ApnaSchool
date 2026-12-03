@@ -61,11 +61,18 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
     classes,
     timetable,
     attendance,
+    teacherAttendance,
+    salaries,
+    homework,
     marks,
     fees,
     notices,
     resetRequests,
     addAutoUser,
+    markTeacherAttendance,
+    saveTeacherSalary,
+    markSalaryPaid,
+    updateParentChildren,
     previewNextCredentials,
     addClassRoom,
     addTimetableSlot,
@@ -78,9 +85,9 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
 
   const schoolId = currentUser?.schoolId || '';
   const mySchool = schools.find((s) => s.id === schoolId) || schools[0];
-  const teachers = users.filter((u) => u.role === UserRole.TEACHER);
-  const students = users.filter((u) => u.role === UserRole.STUDENT);
-  const parents = users.filter((u) => u.role === UserRole.PARENT);
+  const teachers = users.filter((u) => u.role === UserRole.TEACHER && u.schoolId === schoolId);
+  const students = users.filter((u) => u.role === UserRole.STUDENT && u.schoolId === schoolId);
+  const parents = users.filter((u) => u.role === UserRole.PARENT && u.schoolId === schoolId);
   const principalResets = resetRequests.filter((r) => r.authorityRole === UserRole.PRINCIPAL);
 
   // Compute real campus attendance average from logged attendance or active classes (0% if empty)
@@ -121,6 +128,18 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [prtName, setPrtName] = useState('');
   const [prtPhone, setPrtPhone] = useState('');
   const [prtChildId, setPrtChildId] = useState('');
+  const [prtChildIds, setPrtChildIds] = useState<string[]>([]);
+  const [parentEditIds, setParentEditIds] = useState<Record<string, string[]>>({});
+  const [staffDate, setStaffDate] = useState(todayIsoDate());
+  const [staffStatuses, setStaffStatuses] = useState<Record<string, 'Present' | 'Absent' | 'Late' | 'Leave'>>({});
+  const [salaryTeacherId, setSalaryTeacherId] = useState('');
+  const [salaryMonth, setSalaryMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [salaryBase, setSalaryBase] = useState(0);
+  const [salaryAllowances, setSalaryAllowances] = useState(0);
+  const [salaryDeductions, setSalaryDeductions] = useState(0);
+  const [salaryAdvances, setSalaryAdvances] = useState(0);
+  const [salaryOther, setSalaryOther] = useState(0);
+  const [salaryAbsentRate, setSalaryAbsentRate] = useState(0);
   const [createdPrt, setCreatedPrt] = useState<{ id: string; password: string; name: string } | null>(null);
 
   // Classes & Timetable state
@@ -173,6 +192,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       if (!prtChildId || !students.some((s) => s.id === prtChildId)) {
         setPrtChildId(students[0].id);
       }
+      if (prtChildIds.length === 0) setPrtChildIds(prtChildId ? [prtChildId] : [students[0].id]);
       if (!feeStudentId || !students.some((s) => s.id === feeStudentId)) {
         setFeeStudentId(students[0].id);
       }
@@ -765,11 +785,13 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
           role: UserRole.PARENT,
           name: prtName,
           phone: prtPhone,
-          linkedStudentId: prtChildId,
+          linkedStudentId: prtChildIds[0] || prtChildId,
+          linkedStudentIds: prtChildIds.length ? prtChildIds : [prtChildId],
         });
         setCreatedPrt({ id: created.id, password: created.password, name: created.name });
         setPrtName('');
         setPrtPhone('');
+        setPrtChildIds([]);
         setPopup({
           open: true,
           title: 'Parent Account Created',
@@ -810,25 +832,18 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="pr-prt-child" className={TYPE.label}>Linked Student</label>
-                <select
-                  id="pr-prt-child"
-                  required
-                  disabled={students.length === 0}
-                  value={prtChildId}
-                  onChange={(e) => setPrtChildId(e.target.value)}
-                  className={CONTROLS.select}
-                >
-                  {students.length === 0 ? (
-                    <option value="">Enroll a student first</option>
-                  ) : (
-                    students.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Child: {s.name} ({s.id})
-                      </option>
-                    ))
-                  )}
-                </select>
+                <label className={TYPE.label}>Linked Children (select one or more)</label>
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-300 p-2 space-y-1">
+                  {students.map((student) => (
+                    <label key={student.id} className="flex items-center gap-2 min-h-9 px-1 text-xs text-[#0F2A44]">
+                      <input type="checkbox" checked={prtChildIds.includes(student.id)}
+                        onChange={(e) => setPrtChildIds((prev) => e.target.checked ? [...prev, student.id].slice(0, 6) : prev.filter((id) => id !== student.id))}
+                      />
+                      <span>{student.name} · {student.id} · {student.className || 'Unassigned'}</span>
+                    </label>
+                  ))}
+                  {students.length === 0 && <span className="text-xs text-[#64748B]">Enroll a student first</span>}
+                </div>
               </div>
               <div>
                 <label htmlFor="pr-prt-phone" className={TYPE.label}>Phone Number</label>
@@ -857,7 +872,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <div className="flex justify-end">
               <PressButton
                 type="submit"
-                disabled={busy || students.length === 0}
+                disabled={busy || students.length === 0 || prtChildIds.length === 0}
                 className={`${isMobileView ? 'w-full' : ''} ${BUTTON_VARIANTS.primary}`}
               >
                 {busy ? 'Creating' : 'Create Parent Account'}
@@ -1353,6 +1368,86 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
         </div>
       </div>
     );
+  }
+
+  // STAFF ATTENDANCE — Principal managed
+  if (activePage === 'pr-staff-attendance') {
+    const todayRows = teacherAttendance.filter((entry) => entry.date === staffDate);
+    const setStatus = (teacherId: string, status: 'Present' | 'Absent' | 'Late' | 'Leave') =>
+      setStaffStatuses((prev) => ({ ...prev, [teacherId]: status }));
+    const save = async () => {
+      setBusy(true); setActionError('');
+      try {
+        await markTeacherAttendance(staffDate, teachers.map((teacher) => ({
+          teacherId: teacher.id, teacherUid: teacher.uid || '', teacherName: teacher.name,
+          status: staffStatuses[teacher.id] || (todayRows.find((row) => row.teacherId === teacher.id)?.status || 'Present'),
+        })));
+        setPopup({ open: true, title: 'Attendance Saved', message: 'Staff attendance has been saved.' });
+      } catch (err) { setActionError(formatFirestoreErrorMessage(err)); }
+      finally { setBusy(false); }
+    };
+    return <div className="space-y-4">{errorBanner}
+      <div className={`${SURFACES.card} ${cardPad}`}>
+        <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className={TYPE.sectionTitle}>Staff Attendance</h2><p className={TYPE.helper}>Daily attendance for all teachers</p></div>
+          <input aria-label="Attendance date" type="date" value={staffDate} onChange={(e) => setStaffDate(e.target.value)} className={CONTROLS.input + ' max-w-48'} />
+        </div>
+        {teachers.length === 0 ? <p className="py-8 text-center text-sm text-[#64748B]">No teachers registered.</p> :
+          <div className="mt-4 divide-y divide-slate-100">{teachers.map((teacher) => {
+            const current = staffStatuses[teacher.id] || todayRows.find((row) => row.teacherId === teacher.id)?.status || 'Present';
+            return <div key={teacher.id} className="py-3 flex flex-wrap items-center justify-between gap-2"><div><div className="text-sm font-semibold text-[#0F2A44]">{teacher.name}</div><div className="text-xs text-[#64748B]">{teacher.id} · {teacher.subject || 'Teacher'}</div></div>
+              <select aria-label={`Attendance for ${teacher.name}`} value={current} onChange={(e) => setStatus(teacher.id, e.target.value as 'Present' | 'Absent' | 'Late' | 'Leave')} className={CONTROLS.select + ' max-w-36'}>
+                {['Present','Absent','Late','Leave'].map((status) => <option key={status}>{status}</option>)}
+              </select></div>;
+          })}</div>}
+        <PressButton type="button" disabled={busy || teachers.length === 0} onClick={save} className={BUTTON_VARIANTS.primary}>{busy ? 'Saving' : 'Save Attendance'}</PressButton>
+      </div>
+      <div className={`${SURFACES.card} ${cardPad}`}><h3 className={TYPE.sectionTitle}>Monthly Summary</h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">{teachers.map((teacher) => {
+          const rows = teacherAttendance.filter((entry) => entry.teacherId === teacher.id && entry.date.startsWith(staffDate.slice(0,7)));
+          return <div key={teacher.id} className={`${SURFACES.subCard} p-3 text-xs`}><strong>{teacher.name}</strong><div className="mt-1 text-[#64748B]">Present {rows.filter((x) => x.status === 'Present').length} · Absent {rows.filter((x) => x.status === 'Absent').length} · Late {rows.filter((x) => x.status === 'Late').length} · Leave {rows.filter((x) => x.status === 'Leave').length}</div></div>;
+        })}</div>
+      </div><SuccessPopup open={popup.open} title={popup.title} message={popup.message} onClose={() => setPopup({ ...popup, open: false })} />
+    </div>;
+  }
+
+  // PAYROLL — monthly salary register
+  if (activePage === 'pr-payroll') {
+    const teacher = teachers.find((item) => item.id === salaryTeacherId) || teachers[0];
+    const absentDays = teacher ? teacherAttendance.filter((entry) => entry.teacherId === teacher.id && entry.date.startsWith(salaryMonth) && entry.status === 'Absent').length : 0;
+    const absentDeduction = Math.round((salaryBase / 30) * absentDays);
+    const net = Math.max(0, salaryBase + salaryAllowances - salaryDeductions - absentDeduction - salaryAdvances - salaryOther);
+    const saveSalary = async (e: React.FormEvent) => {
+      e.preventDefault(); if (!teacher) return;
+      setBusy(true); setActionError('');
+      try {
+        await saveTeacherSalary({ teacherId: teacher.id, teacherUid: teacher.uid || '', teacherName: teacher.name, month: salaryMonth, baseSalary: salaryBase, allowances: salaryAllowances, deductions: salaryDeductions, absentDays, absentDeduction, advances: salaryAdvances, otherDeductions: salaryOther });
+        setPopup({ open: true, title: 'Salary Saved', message: `Net salary: PKR ${net.toLocaleString()}` });
+      } catch (err) { setActionError(formatFirestoreErrorMessage(err)); }
+      finally { setBusy(false); }
+    };
+    return <div className="space-y-4">{errorBanner}
+      <div className={`${SURFACES.card} ${cardPad}`}><h2 className={TYPE.sectionTitle}>Monthly Payroll</h2><p className={TYPE.helper}>Calculate and manage teacher salaries</p>
+        <form onSubmit={saveSalary} className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div><label className={TYPE.label}>Teacher</label><select value={teacher?.id || ''} onChange={(e) => setSalaryTeacherId(e.target.value)} className={CONTROLS.select}>{teachers.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></div>
+          <div><label className={TYPE.label}>Month</label><input type="month" value={salaryMonth} onChange={(e) => setSalaryMonth(e.target.value)} className={CONTROLS.input}/></div>
+          {[[salaryBase,setSalaryBase,'Base Salary'],[salaryAllowances,setSalaryAllowances,'Allowances'],[salaryDeductions,setSalaryDeductions,'Deductions'],[salaryAdvances,setSalaryAdvances,'Advances'],[salaryOther,setSalaryOther,'Other Deductions']].map(([value,setter,label]) => <div key={String(label)}><label className={TYPE.label}>{String(label)} (PKR)</label><input type="number" min="0" value={Number(value)} onChange={(e) => (setter as (v:number)=>void)(Number(e.target.value))} className={CONTROLS.input}/></div>)}
+          <div className={`${SURFACES.subCard} p-3 text-xs`}><div>Absent days: <strong>{absentDays}</strong></div><div>Absent deduction: <strong>PKR {absentDeduction.toLocaleString()}</strong></div><div className="mt-2 text-lg font-bold text-[#0F2A44]">Net: PKR {net.toLocaleString()}</div></div>
+          <PressButton type="submit" disabled={busy || !teacher} className={BUTTON_VARIANTS.primary}>Save Salary</PressButton>
+        </form>
+      </div>
+      <div className={`${SURFACES.card} ${cardPad}`}><h3 className={TYPE.sectionTitle}>Salary Register</h3>
+        {salaries.filter((row) => row.month === salaryMonth).map((row) => <div key={row.id} className="border-b border-slate-100 py-3 flex flex-wrap items-center justify-between gap-2"><div><strong className="text-sm text-[#0F2A44]">{row.teacherName}</strong><div className="text-xs text-[#64748B]">{row.month} · PKR {row.netSalary.toLocaleString()} · {row.status}</div></div><div className="flex gap-2"><button type="button" onClick={() => window.print()} className={BUTTON_VARIANTS.outlineCompact}>Print Slip</button>{row.status !== 'Paid' && <button type="button" onClick={async () => { try { await markSalaryPaid(row.id); } catch (err) { setActionError(formatFirestoreErrorMessage(err)); } }} className={BUTTON_VARIANTS.successCompact}>Mark Paid</button>}</div></div>)}
+      </div><SuccessPopup open={popup.open} title={popup.title} message={popup.message} onClose={() => setPopup({ ...popup, open: false })} />
+    </div>;
+  }
+
+  // SCHOOL HOMEWORK — read-only overview
+  if (activePage === 'pr-homework') {
+    const [filterClass, setFilterClass] = [undefined, undefined] as never;
+    const [filterTeacher, setFilterTeacher] = [undefined, undefined] as never;
+    return <div className={`${SURFACES.card} ${cardPad}`}><h2 className={TYPE.sectionTitle}>School Homework</h2><p className={TYPE.helper}>All homework assigned across your school</p>
+      <div className="mt-4 space-y-2">{homework.filter((item) => item.schoolId === schoolId).map((item) => <div key={item.id} className={`${SURFACES.subCard} p-3`}><div className="flex justify-between gap-2"><strong className="text-sm text-[#0F2A44]">{item.title}</strong><span className="text-xs text-[#64748B]">{item.dueDate}</span></div><div className="text-xs text-[#64748B] mt-1">{item.className} · {item.subject} · {item.assignedBy}</div><p className="text-xs text-[#475569] mt-2">{item.description}</p></div>)}</div>
+    </div>;
   }
 
   // 7. FEES & FINANCE MANAGEMENT
