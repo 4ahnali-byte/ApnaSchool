@@ -2412,9 +2412,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const netSalary = Math.max(0, input.baseSalary + input.allowances - input.deductions - input.absentDeduction - input.advances - input.otherDeductions);
     const id = sanitizeId(`SAL-${input.month}-${input.teacherId}`);
     const teacherName = sanitizeString(input.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX);
-    await setDoc(doc(db, 'salaries', id), {
+    const salaryRef = doc(db, 'salaries', id);
+    const existingSalary = await getDoc(salaryRef);
+    await setDoc(salaryRef, {
       ...input, id, teacherName, schoolId: profileDoc.schoolId, principalUid: auth.currentUser.uid,
-      netSalary, status: 'Unpaid', updatedAt: serverTimestamp(), createdAt: serverTimestamp(),
+      netSalary, status: 'Unpaid', updatedAt: serverTimestamp(),
+      createdAt: existingSalary.exists() ? existingSalary.data().createdAt : serverTimestamp(),
     }, { merge: true });
     await writeAuditLog('Updated Teacher Salary', `${teacherName} · ${input.month} · PKR ${netSalary}`);
   };
