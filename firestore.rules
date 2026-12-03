@@ -804,7 +804,7 @@ service cloud.firestore {
             isPrincipalOf(existing().schoolId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'activationHash', 'claimStatus', 'claimedByUid', 'claimedHash',
-              'subject', 'assignedClasses', 'className', 'rollNumber', 'linkedStudentId', 'updatedAt'
+              'subject', 'assignedClasses', 'className', 'rollNumber', 'linkedStudentId', 'linkedStudentIds', 'updatedAt'
             ])
           ) ||
           (
