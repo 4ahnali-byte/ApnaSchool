@@ -67,6 +67,7 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
     timetable,
     attendance,
     homework,
+    exams,
     marks,
     notices,
     messages,
@@ -100,6 +101,8 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
 
   // Marks state
   const [markStudentId, setMarkStudentId] = useState('');
+  const [selectedExamId, setSelectedExamId] = useState('CUSTOM');
+  const [customExamName, setCustomExamName] = useState('Mid-Term 2026');
   const [markSubject, setMarkSubject] = useState(currentUser?.subject || 'Mathematics');
   const [markObtained, setMarkObtained] = useState(90);
   const [markRemarks, setMarkRemarks] = useState('Consistent performance');
@@ -657,12 +660,17 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
 
   // 4. MARKS & GRADING
   if (activePage === 'tc-marks') {
-    const calcGrade = (score: number) => {
-      if (score >= 90) return 'A+';
-      if (score >= 80) return 'A';
-      if (score >= 70) return 'B+';
-      if (score >= 60) return 'B';
-      if (score >= 50) return 'C';
+    const selectedExam = exams.find((ex) => ex.id === selectedExamId);
+    const totalMarksForEntry = selectedExam?.totalMarks || 100;
+    const examNameForEntry = selectedExam?.name || customExamName.trim() || 'Mid-Term 2026';
+
+    const calcGrade = (score: number, total: number) => {
+      const pct = total > 0 ? (score / total) * 100 : 0;
+      if (pct >= 90) return 'A+';
+      if (pct >= 80) return 'A';
+      if (pct >= 70) return 'B+';
+      if (pct >= 60) return 'B';
+      if (pct >= 50) return 'C';
       return 'F';
     };
 
@@ -676,22 +684,25 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
       if (!stu || busy) return;
       setActionError('');
       setBusy(true);
+      const obtainedNum = Math.max(0, Math.min(totalMarksForEntry, Number(markObtained)));
+      const grade = calcGrade(obtainedNum, totalMarksForEntry);
       try {
         await upsertExamMark({
+          examId: selectedExam?.id,
           studentId: stu.id,
           studentName: stu.name,
           className: stu.className || selectedClass || 'General',
           subject: markSubject,
-          examName: 'Mid-Term 2026',
-          obtained: Number(markObtained),
-          total: 100,
-          grade: calcGrade(Number(markObtained)),
+          examName: examNameForEntry,
+          obtained: obtainedNum,
+          total: totalMarksForEntry,
+          grade,
           remarks: markRemarks,
         });
         setPopup({
           open: true,
           title: 'Marks Updated',
-          message: `${stu.name} scored ${markObtained}/100 (${calcGrade(Number(markObtained))}) in ${markSubject}.`,
+          message: `${stu.name} scored ${obtainedNum}/${totalMarksForEntry} (${grade}) in ${markSubject} (${examNameForEntry}).`,
         });
       } catch (err) {
         setActionError(formatFirestoreErrorMessage(err));
@@ -713,6 +724,41 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
         <div className={`${SURFACES.card} p-4`}>
           <h3 className={`${TYPE.sectionTitle} mb-3`}>Record Exam Marks</h3>
           <form onSubmit={handleSaveMark} className="space-y-3">
+            <div>
+              <label htmlFor="tc-mark-exam" className={TYPE.label}>Exam</label>
+              <select
+                id="tc-mark-exam"
+                value={selectedExamId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedExamId(nextId);
+                  const found = exams.find((ex) => ex.id === nextId);
+                  if (found) {
+                    setMarkSubject(found.subject);
+                  }
+                }}
+                className={CONTROLS.select}
+              >
+                <option value="CUSTOM">Custom Assessment / Mid-Term</option>
+                {exams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.name} · {ex.subject} ({ex.className}, Max {ex.totalMarks})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selectedExamId === 'CUSTOM' && (
+              <div>
+                <label htmlFor="tc-mark-custom-exam" className={TYPE.label}>Assessment Name</label>
+                <input
+                  id="tc-mark-custom-exam"
+                  value={customExamName}
+                  onChange={(e) => setCustomExamName(e.target.value)}
+                  placeholder="Mid-Term 2026"
+                  className={CONTROLS.input}
+                />
+              </div>
+            )}
             <div>
               <label htmlFor="tc-mark-student" className={TYPE.label}>Student</label>
               <select
@@ -744,16 +790,16 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="tc-mark-score" className={TYPE.label}>Score (out of 100)</label>
+                <label htmlFor="tc-mark-score" className={TYPE.label}>Score (out of {totalMarksForEntry})</label>
                 <input
                   id="tc-mark-score"
                   type="number"
                   min={0}
-                  max={100}
+                  max={totalMarksForEntry}
                   required
                   value={markObtained}
                   onChange={(e) => setMarkObtained(Number(e.target.value))}
-                  placeholder="Score / 100"
+                  placeholder={`Score / ${totalMarksForEntry}`}
                   className={`${CONTROLS.input} font-mono`}
                 />
               </div>
@@ -896,7 +942,7 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
           <h3 className={`${TYPE.sectionTitle} mb-3`}>Parent Chat</h3>
           {parentThreads.length === 0 ? (
             <div className={`${SURFACES.subCard} p-4 text-center text-xs text-[#64748B]`}>
-              No parents have linked their verified mobile account for your students yet. Once a parent claims their Campus ID, you can message them here.
+              No parent accounts are linked to students in your classes yet. Once the Principal links a parent account, you can message them here.
             </div>
           ) : (
             <>

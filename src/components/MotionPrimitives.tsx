@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Check, Copy, KeyRound, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { Check, Copy, KeyRound, Eye, EyeOff, ShieldCheck, Printer } from 'lucide-react';
 import { ApnaSchoolLogo } from './ApnaSchoolLogo';
 import {
   BUTTON_VARIANTS,
@@ -216,7 +216,19 @@ export const AutoCredentialBox: React.FC<{
         </div>
       </div>
 
-      <div className="mt-2.5 flex items-center justify-end">
+      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-3 print:hidden">
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof window !== 'undefined' && typeof window.print === 'function') {
+              window.print();
+            }
+          }}
+          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2A44] hover:text-[#2563EB] cursor-pointer py-1 px-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+        >
+          <Printer className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+          <span>Print Slip</span>
+        </button>
         <button
           type="button"
           onClick={handleCopyBoth}
@@ -387,13 +399,13 @@ export const ChangePasswordModal: React.FC<{
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!open || !onSkip) return;
+    if (!open || !onSkip || isFirstLogin) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onSkip();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onSkip]);
+  }, [open, onSkip, isFirstLogin]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -516,7 +528,7 @@ export const ChangePasswordModal: React.FC<{
               )}
 
               <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-                {onSkip && (
+                {onSkip && !isFirstLogin && (
                   <button
                     type="button"
                     disabled={saving}

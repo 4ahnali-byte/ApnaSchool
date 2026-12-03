@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, LogOut, KeyRound, LayoutGrid, Monitor, X, ChevronRight } from 'lucide-react';
+import { ArrowLeft, LogOut, KeyRound, LayoutGrid, Monitor, X, ChevronRight, Fingerprint, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ApnaSchoolLogo } from '../components/ApnaSchoolLogo';
 import { EASE_SMOOTH, PageTransition, PressButton } from '../components/MotionPrimitives';
@@ -26,6 +26,8 @@ interface MobileAppLayoutProps {
   onBack: () => void;
   onSwitchToDesktop?: () => void;
   onChangePassword: () => void;
+  onOpenBiometric?: () => void;
+  onLockApp?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -42,6 +44,8 @@ export const MobileAppLayout: React.FC<MobileAppLayoutProps> = ({
   onBack,
   onSwitchToDesktop,
   onChangePassword,
+  onOpenBiometric,
+  onLockApp,
   onLogout,
   children,
 }) => {
@@ -209,6 +213,32 @@ export const MobileAppLayout: React.FC<MobileAppLayoutProps> = ({
                       <span>Switch to Desktop Workspace</span>
                     </button>
                   )}
+                  {onOpenBiometric && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onOpenBiometric();
+                      }}
+                      className={`w-full ${BUTTON_VARIANTS.outline}`}
+                    >
+                      <Fingerprint className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+                      <span>Fingerprint Security</span>
+                    </button>
+                  )}
+                  {onLockApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onLockApp();
+                      }}
+                      className={`w-full ${BUTTON_VARIANTS.navy}`}
+                    >
+                      <Lock className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                      <span>Lock App Now</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -360,6 +390,26 @@ export const MobileAppLayout: React.FC<MobileAppLayoutProps> = ({
             >
               <Monitor className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
               <span>Desktop Workspace</span>
+            </button>
+          )}
+          {onOpenBiometric && (
+            <button
+              type="button"
+              onClick={onOpenBiometric}
+              className={`w-full ${BUTTON_VARIANTS.ghost} justify-center border border-[#0F2A44]/[0.1]`}
+            >
+              <Fingerprint className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+              <span>Fingerprint Security</span>
+            </button>
+          )}
+          {onLockApp && (
+            <button
+              type="button"
+              onClick={onLockApp}
+              className={`w-full ${BUTTON_VARIANTS.outlineCompact}`}
+            >
+              <Lock className="w-4 h-4 text-[#0F2A44]" strokeWidth={ICON_STROKE_WIDTH} />
+              <span>Lock App Now</span>
             </button>
           )}
           <button

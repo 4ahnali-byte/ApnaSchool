@@ -119,7 +119,23 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     updateUserAvatar,
   } = useSchool();
 
-  const childId = currentUser?.linkedStudentId || '';
+  const linkedStudentIds = useMemo(() => {
+    const raw = [
+      ...(currentUser?.linkedStudentIds || []),
+      ...(currentUser?.linkedStudentId ? [currentUser.linkedStudentId] : []),
+    ].filter(Boolean);
+    return Array.from(new Set(raw));
+  }, [currentUser?.linkedStudentId, currentUser?.linkedStudentIds]);
+
+  const [selectedChildId, setSelectedChildId] = useState('');
+
+  useEffect(() => {
+    if (linkedStudentIds.length > 0 && (!selectedChildId || !linkedStudentIds.includes(selectedChildId))) {
+      setSelectedChildId(linkedStudentIds[0]);
+    }
+  }, [linkedStudentIds, selectedChildId]);
+
+  const childId = selectedChildId || linkedStudentIds[0] || '';
   const child = childId ? users.find((u) => u.id === childId) : undefined;
   const school = schools.find((s) => s.id === currentUser?.schoolId) || schools[0];
   const childClass = child?.className || '';
@@ -209,6 +225,30 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     </div>
   ) : null;
 
+  const childSwitcher =
+    linkedStudentIds.length > 1 ? (
+      <div className={`${SURFACES.card} p-3 flex items-center justify-between gap-2`}>
+        <label htmlFor="pt-child-switch" className="text-xs font-medium text-[#475569] shrink-0">
+          Viewing Child
+        </label>
+        <select
+          id="pt-child-switch"
+          value={childId}
+          onChange={(e) => setSelectedChildId(e.target.value)}
+          className={`${CONTROLS.select} max-w-[220px] min-h-9 py-1.5 text-xs`}
+        >
+          {linkedStudentIds.map((id) => {
+            const stu = users.find((u) => u.id === id);
+            return (
+              <option key={id} value={id}>
+                {stu ? `${stu.name} (${stu.className || id})` : id}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+    ) : null;
+
   // 1. PARENT HOME DASHBOARD
   if (activePage === 'pt-home') {
     const dueFees = childFees.filter((f) => f.status !== 'Paid');
@@ -219,6 +259,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         <StaggerCard index={0} className={`${SURFACES.card} p-4`}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -373,6 +414,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         <div className={`${SURFACES.card} p-4`}>
           <div className="flex items-center justify-between mb-3">
             <h2 className={TYPE.sectionTitle}>Child Attendance</h2>
@@ -532,6 +574,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
           <button
             type="button"
@@ -704,6 +747,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-3">
+        {childSwitcher}
         {errorBanner}
         {childFees.length === 0 ? (
           <div className={`${SURFACES.card} p-6 text-center text-sm text-[#64748B]`}>
@@ -865,7 +909,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
             </div>
             {claimedTeachers.length === 0 ? (
               <div className={`${SURFACES.subCard} p-4 text-center text-xs text-[#64748B]`}>
-                No verified teacher has claimed their Teacher Mobile App account for {childClass || 'this class'} yet. Once assigned and activated, you can message them here.
+                No teacher has been assigned to {childClass || 'this class'} yet. Once the Principal assigns a class teacher, you can message them here.
               </div>
             ) : (
               <>

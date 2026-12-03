@@ -1,62 +1,140 @@
-# ApnaSchool — Firebase & Production Setup Guide
+# ApnaSchool — Firebase Backend, Auth & Deployment Guide
 
-This application is wired to **Firebase Authentication**, **Cloud Firestore** (named database), and **Firebase Storage** with role-based access control (`SUPER_ADMIN`, `PRINCIPAL`, `TEACHER`, `STUDENT`, `PARENT`), multi-school tenant isolation, and PII separation.
+ApnaSchool runs 100% on **Firebase** (**Firebase Authentication**, **Cloud Firestore** named database, **Firebase Storage**, and **Firebase Hosting**) with zero Express, PostgreSQL, or dotenv dependencies.
 
 ---
 
-## 1. Provisioned Firebase Resources
+## 1. Provisioned Firebase Project
 
-- **Firebase Project ID**: `effective-quanta-r91ww`
+- **Project ID**: `effective-quanta-r91ww`
 - **Firestore Database ID**: `ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea`
 - **Auth Domain**: `effective-quanta-r91ww.firebaseapp.com`
 - **Storage Bucket**: `effective-quanta-r91ww.firebasestorage.app`
-- **Super Admin Bootstrap Email**: `fazianali793@gmail.com`
-
-Runtime Firebase web configuration lives in `firebase-applet-config.json` and is initialized in `src/lib/firebase.ts`.
+- **Super Admin Bootstrap Email**: `fazianali793@gmail.com` (`VITE_SUPER_ADMIN_EMAIL` override supported)
 
 ---
 
-## 2. Enable Sign-In Providers in Firebase Console
+## 2. Top-Down ID + Password Authentication (Spark Plan Architecture)
 
-`ProvisionFirebase` enables **Google Sign-In** automatically. To allow Email/Password sign-in, registration, and password resets as well:
+ApnaSchool intentionally disables public signups, Google Sign-In, and social logins:
 
-1. Open Firebase Console Authentication Providers:
-   <https://console.firebase.google.com/project/effective-quanta-r91ww/authentication/providers>
-2. Click **Add new provider** (or edit existing) and enable **Email/Password**.
-3. Verify your preview/production domain is listed under **Authentication -> Settings -> Authorized domains** if using custom domains.
-
-> Note: Unverified email/password users are blocked by both the UI (`EmailVerificationGate`) and `firestore.rules` (`isVerified()` checks `request.auth.token.email_verified == true`) until they verify their email address. Google Sign-In accounts are verified automatically.
-
----
-
-## 3. Role Architecture & Campus Onboarding Flow
-
-1. **Super Admin (`fazianali793@gmail.com`)**:
-   - Signing in with Google (or verified Email/Password) using `fazianali793@gmail.com` automatically creates `/users/{uid}` with `SUP-001` (`SUPER_ADMIN`).
-   - Can register campuses (`/schools`), issue Principal invitations (`PRI-00X`), manage subscriptions, approve Principal code resets, post global announcements, inspect audit logs, and update `/settings/global`.
-2. **Principal**:
-   - Can either **Register a New School** directly during onboarding (atomically creating `/schools/{schoolId}` and `/users/{uid}`) or **Claim an Invited Principal ID (`PRI-00X`)** using the activation code issued by the Super Admin.
-   - Manages campus faculty (`TCH-00X`), students (`STD-00X`), parents (`PRT-00X`), classes, weekly timetable periods, attendance/exam registers, fee challans, notices, and campus password resets.
-3. **Teacher / Student / Parent (Mobile App Portals)**:
-   - Principals generate Campus Member IDs (`TCH-001`, `STD-001`, `PRT-001`) paired with one-time activation codes.
-   - When a member signs in with Google or verified Email/Password for the first time, they enter their **Campus ID + Activation Code** on the onboarding screen.
-   - `claimMemberInvite()` verifies the SHA-256 hash (`sha256Hex("${memberCode}:${activationCode}")`) and atomically binds their Firebase `uid` to `/enrollments/{memberCode}`, `/users/{uid}`, `/users/{uid}/private/info`, and the corresponding role document (`/teachers`, `/students`, or `/parents`).
+1. **Email/Password Provider Only**:
+   In Firebase Console -> Authentication -> Sign-in method: enable **Email/Password** and disable Google/social providers if not needed.
+2. **User ID -> Internal Auth Email Mapping**:
+   - Campus users always log in with their assigned **User ID** (`PRI-0001`, `TCH-0001`, `STD-0001`, `PRT-0001`) and **Password**.
+   - Internally, accounts are created with synthetic emails in the format `{userid}@{schoolcode}.apnaschool.app` (for example `tch-0001@hrzn-lhr-01.apnaschool.app`).
+   - Exact single-document lookups on `/authLookup/{userIdLower}` resolve the login ID to `authEmail` without allowing collection listing (`allow list: if false;`).
+3. **Why Secondary App Provisioning Works on the Free Spark Plan**:
+   - Calling `createUserWithEmailAndPassword` on the default Firebase `auth` instance would replace the active Principal/Super Admin session.
+   - `getProvisioningAuth()` in `src/lib/firebase.ts` initializes an isolated secondary Firebase App (`apnaschool-provisioner`), creates the Firebase Auth account, and signs out immediately inside `finally { signOut(provAuth) }`.
+   - Meanwhile, the primary `auth` session remains logged in as Super Admin or Principal so Firestore rules authorize the atomic batch creation of `/users/{uid}`, `/users/{uid}/private/info`, `/authLookup/{idLower}`, `/schools/{schoolId}/inviteSecrets/{id}`, and role docs (`/teachers`, `/students`, `/parents`).
+4. **First-Login Mandatory Password Change**:
+   - New accounts start with `mustChangePassword: true`.
+   - Upon first login, `ChangePasswordModal` opens non-dismissibly (no skip/cancel/Escape close) until the user sets a new personal password, which updates Firebase Auth (`updatePassword`), sets `mustChangePassword: false`, and removes the initial temporary password from `inviteSecrets`.
 
 ---
 
-## 4. Security Rules, Auditing & Verification
+## 3. Password Resets: Spark Plan vs. Blaze Plan (Cloud Functions)
 
-- **Schema Blueprint**: `firebase-blueprint.json`
-- **Security Spec**: `security_spec.md`
-- **Firestore Rules**: `firestore.rules` (deployed via `DeployRules` RPC)
-- **Automated Security Audit**:
-  - ESLint Rules Linter: `npx eslint firestore.rules`
-  - Dirty Dozen Rule Verification: `npx tsx firestore.rules.test.ts`
+Client-side Firebase Auth SDKs cannot overwrite another user's password after they have changed it (`mustChangePassword === false`) without Firebase Admin SDK credentials:
 
-### Important Security Notes
+- **On the Free Spark Plan**:
+  - Admins (`SUPER_ADMIN` for Principals, `PRINCIPAL` for campus members) can retrieve unclaimed initial temporary passwords from `/schools/{schoolId}/inviteSecrets/{userId}` and resolve pending `resetRequests` tickets.
+  - If an account has already changed its password (`mustChangePassword === false`), the UI clearly reports that server-side password resets require deploying a **Blaze-plan Cloud Function** (`adminResetUserPassword`).
+- **Upgrading to Firebase Blaze Plan (Optional Cloud Function)**:
+  Deploy the HTTPS callable function below in a `functions/` workspace using `firebase-admin` to enable instant server-side password resets for any active user:
 
-- **PII Isolation**: User email addresses and phone numbers are stored strictly in `/users/{uid}/private/info` (readable only by the owner), never on public `/users/{uid}` directory documents.
-- **Role & Tenant Isolation**: `firestore.rules` validates every create/update payload against strict field whitelists (`keys().hasOnly(...)`), string length/regex constraints, immutable ownership/school keys, and single-field/batch `getAfter()` atomic checks for claims and fee payments.
-- **Storage Rules Review**: Configure Firebase Storage rules in Firebase Console (`Storage -> Rules`) so authenticated, verified users may only write to `avatars/{request.auth.uid}/*` (<= 2 MB) and `schools/{schoolId}/homework/*` (<= 5 MB).
+```ts
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import * as admin from 'firebase-admin';
 
-Please review `firestore.rules` carefully in the Firebase Console before rolling out to broad production traffic.
+admin.initializeApp();
+
+export const adminResetUserPassword = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in required.');
+  const { targetUid, targetSchoolId, newPassword } = request.data as {
+    targetUid: string;
+    targetSchoolId: string;
+    newPassword: string;
+  };
+
+  const db = admin.firestore('ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea');
+  const callerSnap = await db.doc(`users/${request.auth.uid}`).get();
+  const caller = callerSnap.data();
+
+  if (!caller || caller.status !== 'Active') {
+    throw new HttpsError('permission-denied', 'Inactive caller.');
+  }
+
+  const targetSnap = await db.doc(`users/${targetUid}`).get();
+  const target = targetSnap.data();
+  if (!target) throw new HttpsError('not-found', 'Target user not found.');
+
+  const allowed =
+    (caller.role === 'SUPER_ADMIN' && target.role === 'PRINCIPAL') ||
+    (caller.role === 'PRINCIPAL' &&
+      caller.schoolId === targetSchoolId &&
+      target.schoolId === targetSchoolId &&
+      ['TEACHER', 'STUDENT', 'PARENT'].includes(target.role));
+
+  if (!allowed) throw new HttpsError('permission-denied', 'Unauthorized role scope.');
+
+  await admin.auth().updateUser(targetUid, { password: newPassword });
+  await db.doc(`users/${targetUid}`).update({
+    mustChangePassword: true,
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return { ok: true };
+});
+```
+
+---
+
+## 4. Seeding Sample Data
+
+Ensure your Super Admin user (`fazianali793@gmail.com`) already exists in Firebase Authentication with a verified email and Email/Password enabled, then run:
+
+```bash
+SEED_SUPER_ADMIN_EMAIL="fazianali793@gmail.com" \
+SEED_SUPER_ADMIN_PASSWORD="YourSuperAdminPassword" \
+npx tsx scripts/seed.ts
+```
+
+This creates a sample school (`SCH-LHR-01`), Principal (`PRI-0001`), Teacher (`TCH-0001`), Student (`STD-0001`), Parent (`PRT-0001`), Class `Class 10-A`, Subject, Timetable slot, Exam, Fee Challan, and Notice.
+
+---
+
+## 5. Deploying Rules, Indexes & Hosting
+
+```bash
+# Install dependencies & build production bundle
+npm install
+npm run build
+
+# Verify Firestore security rules & audit tests
+npx eslint firestore.rules
+npx tsx firestore.rules.test.ts
+
+# Deploy Firestore rules, indexes, Storage rules, and Firebase Hosting
+firebase login
+firebase deploy --only firestore,storage,hosting
+```
+
+---
+
+## 6. Mobile Packaging (Android & iOS via Capacitor)
+
+The Teacher, Student, and Parent portals already render inside `MobileAppLayout` (native bottom tabs, mobile headers, and touch-safe controls), and Super Admin / Principal support instant Web <-> Mobile switching. To package as native apps:
+
+```bash
+npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
+npx cap init ApnaSchool com.apnaschool.app --web-dir dist
+npm run build
+npx cap add android
+npx cap add ios
+npx cap sync
+```
+
+- **Auth Persistence**: `firebase/auth` uses IndexedDB persistence in modern WebViews out of the box.
+- **Authorized Domains**: Ensure `localhost` and `capacitor://localhost` (iOS) are present in Firebase Console -> Authentication -> Settings -> Authorized domains.

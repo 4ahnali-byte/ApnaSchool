@@ -13,7 +13,6 @@ export type CommonPage =
   | 'onboarding'
   | 'landing'
   | 'login'
-  | 'signup'
   | 'forgot';
 
 export type SuperAdminPage =
@@ -70,11 +69,11 @@ export type AnyPage =
   | ParentPage;
 
 export interface UserAccount {
-  id: string; // SUP-001, PRI-001, TCH-001, STD-001, PRT-001
-  uid?: string; // Firebase Auth UID when claimed/signed in
+  id: string; // SUP-001, PRI-0001, TCH-0001, STD-0001, PRT-0001
+  uid?: string; // Firebase Auth UID
   email?: string;
   avatarUrl?: string;
-  password: string; // Initial one-time activation code for unclaimed invites (or 'Claimed' marker)
+  password: string; // Initial temporary password while mustChangePassword is true (or 'ChangedByUser')
   claimStatus?: 'Unclaimed' | 'Claimed';
   name: string;
   role: UserRole;
@@ -82,6 +81,7 @@ export interface UserAccount {
   principalUid?: string;
   phone?: string;
   mustChangePassword: boolean;
+  active?: boolean;
   status: 'Active' | 'Suspended';
   createdAt: string;
   // Role-specific fields
@@ -210,6 +210,7 @@ export interface ExamItem {
   examDate?: string;
   totalMarks: number;
   status: 'Scheduled' | 'Completed';
+  createdByUid?: string;
 }
 
 export interface ExamMark {

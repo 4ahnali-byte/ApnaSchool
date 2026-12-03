@@ -1,7 +1,10 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
-  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  setPersistence,
+  type Auth,
 } from 'firebase/auth';
 import {
   doc,
@@ -16,17 +19,112 @@ import {
 } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+function isValidEnvValue(val: string | undefined): val is string {
+  return typeof val === 'string' && val.trim().length > 0 && !val.trim().startsWith('YOUR_');
+}
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const hasCompleteCustomFirebaseEnv =
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_API_KEY) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_APP_ID) &&
+  isValidEnvValue(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID);
+
+const resolvedConfig = hasCompleteCustomFirebaseEnv
+  ? {
+      apiKey: import.meta.env.VITE_FIREBASE_API_KEY.trim(),
+      authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN.trim(),
+      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID.trim(),
+      storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET.trim(),
+      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID.trim(),
+      appId: import.meta.env.VITE_FIREBASE_APP_ID.trim(),
+    }
+  : {
+      apiKey: firebaseConfig.apiKey,
+      authDomain: firebaseConfig.authDomain,
+      projectId: firebaseConfig.projectId,
+      storageBucket: firebaseConfig.storageBucket,
+      messagingSenderId: firebaseConfig.messagingSenderId,
+      appId: firebaseConfig.appId,
+    };
+
+export const FIRESTORE_DATABASE_ID = hasCompleteCustomFirebaseEnv
+  ? import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID.trim()
+  : firebaseConfig.firestoreDatabaseId || '(default)';
+
+export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
+export const SUPER_ADMIN_EMAILS: readonly string[] = Array.from(
+  new Set([
+    ...(isValidEnvValue(import.meta.env.VITE_SUPER_ADMIN_EMAIL) &&
+    import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim() !== 'admin@apnaschool.app'
+      ? [import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim().toLowerCase()]
+      : []),
+    'fazianali793@gmail.com',
+    'adilzafar4166@gmail.com',
+    'fa7289480@gmail.com',
+  ])
+);
+
+export const SUPER_ADMIN_EMAIL = SUPER_ADMIN_EMAILS[0];
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
+export function getSuperAdminCodeForEmail(email?: string | null): string {
+  const clean = (email || '').trim().toLowerCase();
+  if (clean === 'adilzafar4166@gmail.com') return 'SUP-002';
+  if (clean === 'fa7289480@gmail.com') return 'SUP-003';
+  return 'SUP-001';
+}
+
+const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(resolvedConfig);
+
+export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-export const SUPER_ADMIN_EMAIL = 'fazianali793@gmail.com';
+// Ensure persistent sign-in across browser and mobile app restarts for all roles
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, indexedDBLocalPersistence).catch(() =>
+    setPersistence(auth, browserLocalPersistence).catch(() => {})
+  );
+}
+
+let provisioningApp: FirebaseApp | null = null;
+
+/**
+ * Secondary Firebase App instance used solely when a Super Admin or Principal
+ * provisions a new member ID + Password account on the Spark free tier without
+ * logging out the currently signed-in administrator session.
+ */
+export function getProvisioningAuth(): Auth {
+  if (!provisioningApp) {
+    const existing = getApps().find((a) => a.name === 'apnaschool-provisioner');
+    provisioningApp = existing || initializeApp(resolvedConfig, 'apnaschool-provisioner');
+  }
+  return getAuth(provisioningApp);
+}
+
+/**
+ * Maps a human-friendly Member ID (e.g. TCH-0001) + School Code (e.g. SCH-001)
+ * to a deterministic internal Firebase Auth email alias so users only ever
+ * type their User ID and Password at login.
+ */
+export function buildSyntheticEmail(userId: string, schoolCode?: string): string {
+  const cleanId = userId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  const cleanSchool = (schoolCode || 'campus')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  return `${cleanId}@${cleanSchool || 'campus'}.apnaschool.app`;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -86,7 +184,7 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     return 'Daily Firestore free-tier quota exceeded. Quota resets tomorrow or can be upgraded in Firebase Console.';
   }
   if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-    return 'You do not have permission for this action or your email is not yet verified.';
+    return 'You do not have permission for this action or your account is suspended.';
   }
   try {
     const parsed = JSON.parse(raw) as FirestoreErrorInfo;
@@ -104,26 +202,23 @@ export function formatAuthError(error: unknown): string {
       : '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled yet in Firebase Console. Sign in with Google below, or enable Email/Password under Authentication -> Sign-in method.';
+      return 'Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication -> Sign-in method.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Invalid email or password. Please check your credentials and try again.';
+      return 'Invalid User ID or Password. Please verify your credentials with your administrator.';
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Please sign in instead.';
+      return 'An account for this ID already exists. Try generating a fresh User ID.';
     case 'auth/weak-password':
-      return 'Password must be at least 6 characters long.';
+      return 'Password must be at least 6 characters long with uppercase, lowercase, and numbers.';
     case 'auth/invalid-email':
-      return 'Please enter a valid email address.';
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return 'Sign-in popup was closed before completing authentication.';
-    case 'auth/popup-blocked':
-      return 'Sign-in popup was blocked by your browser. Please allow popups for this site.';
+      return 'Account login identifier is invalid. Contact your school administrator.';
     case 'auth/requires-recent-login':
       return 'For security, please sign out and sign back in before changing your password.';
     case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a moment and try again.';
+      return 'Too many login attempts. Please wait a moment and try again.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled by your administrator.';
     default:
       return error instanceof Error ? error.message : 'Authentication failed.';
   }

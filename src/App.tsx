@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
 import {
   LayoutDashboard,
@@ -19,17 +19,29 @@ import {
   Calendar,
   MessageSquare,
   User,
-  MailCheck,
   LogOut,
-  ShieldCheck,
+  ShieldAlert,
+  MailCheck,
+  RefreshCw,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ApnaSchoolLogo } from './components/ApnaSchoolLogo';
-import { SchoolProvider, getRoleLabel, useSchool } from './context/SchoolContext';
+import {
+  BiometricLockScreen,
+  BiometricSecurityModal,
+} from './components/BiometricSecurity';
+import {
+  clearSessionBiometricUnlocked,
+  getStoredBiometricProfile,
+  isSessionBiometricUnlocked,
+  markSessionBiometricUnlocked,
+  StoredBiometricProfile,
+} from './lib/biometric';
+import { isSuperAdminEmail } from './lib/firebase';
+import { SchoolProvider, useSchool } from './context/SchoolContext';
 import {
   ChangePasswordModal,
   PageTransition,
-  PressButton,
 } from './components/MotionPrimitives';
 import { DesktopLayout, NavItem } from './layouts/DesktopLayout';
 import { MobileAppLayout, MobileTabItem } from './layouts/MobileAppLayout';
@@ -37,7 +49,6 @@ import { SplashScreen } from './pages/common/SplashScreen';
 import { OnboardingPage } from './pages/common/OnboardingPage';
 import { LandingPage } from './pages/common/LandingPage';
 import { LoginPage } from './pages/common/LoginPage';
-import { SignupPage } from './pages/common/SignupPage';
 import { ForgotPasswordPage } from './pages/common/ForgotPasswordPage';
 import { SuperAdminPages } from './pages/superadmin/SuperAdminPages';
 import { PrincipalPages } from './pages/principal/PrincipalPages';
@@ -46,16 +57,13 @@ import { StudentPages } from './pages/student/StudentPages';
 import { ParentPages } from './pages/parent/ParentPages';
 import {
   BUTTON_VARIANTS,
-  CONTROLS,
   ICON_STROKE_WIDTH,
   SURFACES,
-  TYPE,
 } from './theme/designTokens';
 import {
   CommonPage,
   ParentPage,
   PrincipalPage,
-  School,
   StudentPage,
   SuperAdminPage,
   TeacherPage,
@@ -92,11 +100,81 @@ function getRolePagePrefix(role: UserRole): string {
   }
 }
 
-const EmailVerificationGate: React.FC = () => {
-  const { firebaseUser, sendVerificationEmail, refreshAuthUser, logout } = useSchool();
+function getRoleDisplayName(role: UserRole): string {
+  switch (role) {
+    case UserRole.SUPER_ADMIN:
+      return 'Super Admin';
+    case UserRole.PRINCIPAL:
+      return 'Principal';
+    case UserRole.TEACHER:
+      return 'Teacher';
+    case UserRole.STUDENT:
+      return 'Student';
+    case UserRole.PARENT:
+      return 'Parent';
+  }
+}
+
+const AccountBlockedScreen: React.FC<{
+  title: string;
+  message: string;
+  onLogout: () => void;
+}> = ({ title, message, onLogout }) => (
+  <div className="min-h-screen bg-[#F6F8FB] flex items-center justify-center p-4 sm:p-6">
+    <div className={`max-w-md w-full ${SURFACES.card} p-6 sm:p-8 text-center space-y-4`}>
+      <div className="flex justify-center">
+        <ApnaSchoolLogo size="sm" variant="circle" layout="horizontal" />
+      </div>
+      <div className="w-11 h-11 rounded-lg bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+        <ShieldAlert className="w-5 h-5" strokeWidth={ICON_STROKE_WIDTH} />
+      </div>
+      <h1 className="text-xl font-semibold text-[#0F2A44]">{title}</h1>
+      <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">{message}</p>
+      <button
+        type="button"
+        onClick={onLogout}
+        className={`w-full ${BUTTON_VARIANTS.outline}`}
+      >
+        <LogOut className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+        <span>Sign Out</span>
+      </button>
+    </div>
+  </div>
+);
+
+const SuperAdminVerifyScreen: React.FC<{
+  email: string;
+  onResend: () => Promise<{ ok: boolean; error?: string }>;
+  onRefresh: () => Promise<{ verified: boolean; error?: string }>;
+  onLogout: () => void;
+}> = ({ email, onResend, onRefresh, onLogout }) => {
+  const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [checking, setChecking] = useState(false);
+
+  const handleSend = async () => {
+    setBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    const res = await onResend();
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Unable to send verification email.');
+      return;
+    }
+    setStatusMsg(`Verification link sent to ${email}. Open your Gmail inbox, click the link, then press Check Verification.`);
+  };
+
+  const handleCheck = async () => {
+    setBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    const res = await onRefresh();
+    setBusy(false);
+    if (!res.verified) {
+      setErrorMsg(res.error || 'Email is still unverified.');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#F6F8FB] flex items-center justify-center p-4 sm:p-6">
@@ -107,283 +185,51 @@ const EmailVerificationGate: React.FC = () => {
         <div className="w-11 h-11 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mx-auto">
           <MailCheck className="w-5 h-5" strokeWidth={ICON_STROKE_WIDTH} />
         </div>
-        <h1 className="text-xl font-semibold text-[#0F2A44]">Verify Your Email Address</h1>
+        <h1 className="text-xl font-semibold text-[#0F2A44]">Verify Super Admin Email</h1>
         <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-          A verification link was sent to <span className="font-medium text-[#0F2A44]">{firebaseUser?.email}</span>. Verify your email to activate Firestore access for your ApnaSchool account.
+          Your Super Admin email <span className="font-mono font-semibold text-[#0F2A44]">{email}</span> is signed in, but Firebase requires email verification before granting platform database access.
         </p>
 
-        {statusMsg && <p className="text-xs font-medium text-[#16A34A]">{statusMsg}</p>}
-        {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
+        {statusMsg && (
+          <p className="text-xs font-medium text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg p-3 leading-relaxed">
+            {statusMsg}
+          </p>
+        )}
+        {errorMsg && (
+          <p role="alert" className="text-xs font-medium text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3 leading-relaxed">
+            {errorMsg}
+          </p>
+        )}
 
-        <div className="space-y-2.5 pt-2">
-          <PressButton
+        <div className="space-y-2.5 pt-1">
+          <button
             type="button"
-            disabled={checking}
-            onClick={async () => {
-              setChecking(true);
-              setErrorMsg('');
-              const verified = await refreshAuthUser();
-              if (!verified) {
-                setErrorMsg('Email is not verified yet. Please click the verification link in your inbox.');
-              }
-              setChecking(false);
-            }}
+            disabled={busy}
+            onClick={() => void handleSend()}
             className={`w-full ${BUTTON_VARIANTS.primary}`}
           >
-            {checking ? 'Checking' : 'I Verified My Email'}
-          </PressButton>
-
+            <MailCheck className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>{busy ? 'Please wait...' : 'Send Verification Email'}</span>
+          </button>
           <button
             type="button"
-            onClick={async () => {
-              const res = await sendVerificationEmail();
-              if (res.ok) {
-                setStatusMsg('Verification email resent. Check your inbox or spam folder.');
-                setErrorMsg('');
-              } else {
-                setErrorMsg(res.error || 'Could not resend email.');
-              }
-            }}
+            disabled={busy}
+            onClick={() => void handleCheck()}
             className={`w-full ${BUTTON_VARIANTS.outline}`}
           >
-            Resend Verification Email
+            <RefreshCw className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>I Verified — Check Again</span>
           </button>
-
           <button
             type="button"
-            onClick={() => void logout()}
-            className={`w-full ${BUTTON_VARIANTS.ghost} text-[#475569]`}
+            disabled={busy}
+            onClick={onLogout}
+            className={`w-full ${BUTTON_VARIANTS.ghost}`}
           >
             <LogOut className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Sign Out</span>
           </button>
         </div>
-      </div>
-    </div>
-  );
-};
-
-const CampusOnboardingGate: React.FC = () => {
-  const {
-    firebaseUser,
-    claimMemberInvite,
-    registerNewSchoolAndPrincipal,
-    logout,
-  } = useSchool();
-
-  const [tab, setTab] = useState<'claim' | 'school'>('claim');
-  const [memberCode, setMemberCode] = useState('');
-  const [activationCode, setActivationCode] = useState('');
-
-  const [schoolName, setSchoolName] = useState('');
-  const [city, setCity] = useState('');
-  const [plan, setPlan] = useState<School['plan']>('Standard');
-  const [principalName, setPrincipalName] = useState(firebaseUser?.displayName || '');
-  const [phone, setPhone] = useState('');
-
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleClaim = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError('');
-    const res = await claimMemberInvite(memberCode, activationCode);
-    if (!res.ok) {
-      setError(res.error || 'Unable to claim Campus ID.');
-    }
-    setSubmitting(false);
-  };
-
-  const handleCreateSchool = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError('');
-    const res = await registerNewSchoolAndPrincipal({
-      schoolName,
-      city,
-      plan,
-      principalName,
-      phone,
-    });
-    if (!res.ok) {
-      setError(res.error || 'Unable to register school.');
-    }
-    setSubmitting(false);
-  };
-
-  return (
-    <div className="min-h-screen bg-[#F6F8FB] flex items-center justify-center p-4 sm:p-6">
-      <div className={`max-w-lg w-full ${SURFACES.card} p-6 sm:p-8`}>
-        <div className="flex items-center justify-between gap-3 mb-5">
-          <ApnaSchoolLogo size="xs" variant="circle" layout="horizontal" />
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className={`${BUTTON_VARIANTS.ghost} text-xs text-[#475569]`}
-          >
-            <LogOut className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
-            <span>Sign Out</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" strokeWidth={ICON_STROKE_WIDTH} />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold text-[#0F2A44]">Complete Campus Setup</h1>
-            <p className="text-xs text-[#64748B] truncate">
-              Signed in as {firebaseUser?.email}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg mb-5">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('claim');
-              setError('');
-            }}
-            className={`min-h-10 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'claim' ? 'bg-white text-[#0F2A44] font-semibold shadow-xs' : 'text-[#475569] hover:text-[#0F2A44]'
-            }`}
-          >
-            Claim Campus ID
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('school');
-              setError('');
-            }}
-            className={`min-h-10 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'school' ? 'bg-white text-[#0F2A44] font-semibold shadow-xs' : 'text-[#475569] hover:text-[#0F2A44]'
-            }`}
-          >
-            Register New School
-          </button>
-        </div>
-
-        {tab === 'claim' ? (
-          <form onSubmit={handleClaim} className="space-y-4">
-            <div className={`${SURFACES.subCard} p-3 text-xs text-[#475569] leading-relaxed`}>
-              Enter the Campus ID (<span className="font-mono font-semibold text-[#0F2A44]">PRI-001</span>, <span className="font-mono font-semibold text-[#0F2A44]">TCH-001</span>, <span className="font-mono font-semibold text-[#0F2A44]">STD-001</span>, or <span className="font-mono font-semibold text-[#0F2A44]">PRT-001</span>) and activation code given by your Principal or Super Admin.
-            </div>
-            <div>
-              <label htmlFor="claim-member-code" className={TYPE.label}>Campus ID</label>
-              <input
-                id="claim-member-code"
-                required
-                value={memberCode}
-                onChange={(e) => {
-                  setMemberCode(e.target.value.toUpperCase());
-                  setError('');
-                }}
-                placeholder="e.g. TCH-001"
-                className={`${CONTROLS.input} font-mono`}
-              />
-            </div>
-            <div>
-              <label htmlFor="claim-activation-code" className={TYPE.label}>Activation Code</label>
-              <input
-                id="claim-activation-code"
-                required
-                value={activationCode}
-                onChange={(e) => {
-                  setActivationCode(e.target.value.toUpperCase());
-                  setError('');
-                }}
-                placeholder="e.g. TCH-4829"
-                className={`${CONTROLS.input} font-mono`}
-              />
-            </div>
-
-            {error && <p role="alert" className="text-xs font-medium text-[#DC2626]">{error}</p>}
-
-            <PressButton
-              type="submit"
-              disabled={submitting}
-              className={`w-full ${BUTTON_VARIANTS.primary}`}
-            >
-              {submitting ? 'Linking Account' : 'Activate & Open Portal'}
-            </PressButton>
-          </form>
-        ) : (
-          <form onSubmit={handleCreateSchool} className="space-y-3.5">
-            <div>
-              <label htmlFor="onb-school-name" className={TYPE.label}>School Name</label>
-              <input
-                id="onb-school-name"
-                required
-                value={schoolName}
-                onChange={(e) => setSchoolName(e.target.value)}
-                placeholder="e.g. Horizon Model School"
-                className={CONTROLS.input}
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="onb-city" className={TYPE.label}>City</label>
-                <input
-                  id="onb-city"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="e.g. Lahore"
-                  className={CONTROLS.input}
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-plan" className={TYPE.label}>Plan</label>
-                <select
-                  id="onb-plan"
-                  value={plan}
-                  onChange={(e) => setPlan(e.target.value as School['plan'])}
-                  className={CONTROLS.select}
-                >
-                  <option value="Starter">Starter</option>
-                  <option value="Standard">Standard</option>
-                  <option value="Campus Pro">Campus Pro</option>
-                </select>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="onb-pri-name" className={TYPE.label}>Principal Full Name</label>
-                <input
-                  id="onb-pri-name"
-                  required
-                  value={principalName}
-                  onChange={(e) => setPrincipalName(e.target.value)}
-                  placeholder="Principal Name"
-                  className={CONTROLS.input}
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-phone" className={TYPE.label}>Phone</label>
-                <input
-                  id="onb-phone"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+92 300 0000000"
-                  className={CONTROLS.input}
-                />
-              </div>
-            </div>
-
-            {error && <p role="alert" className="text-xs font-medium text-[#DC2626]">{error}</p>}
-
-            <PressButton
-              type="submit"
-              disabled={submitting}
-              className={`w-full ${BUTTON_VARIANTS.primary}`}
-            >
-              {submitting ? 'Creating Campus' : 'Create School & Open Principal Portal'}
-            </PressButton>
-          </form>
-        )}
       </div>
     </div>
   );
@@ -395,9 +241,9 @@ const ApnaSchoolRouter: React.FC = () => {
     loadingData,
     firebaseUser,
     currentUser,
-    needsEmailVerification,
-    needsOnboarding,
     logout,
+    resendVerificationEmail,
+    refreshVerificationStatus,
     changePassword,
     resetRequests,
   } = useSchool();
@@ -411,6 +257,12 @@ const ApnaSchoolRouter: React.FC = () => {
 
   const [showChangePwModal, setShowChangePwModal] = useState(false);
   const [isFirstLoginModal, setIsFirstLoginModal] = useState(false);
+  const [biometricProfile, setBiometricProfile] = useState<StoredBiometricProfile | null>(() =>
+    getStoredBiometricProfile()
+  );
+  const [biometricLocked, setBiometricLocked] = useState(false);
+  const [showBiometricModal, setShowBiometricModal] = useState(false);
+  const hiddenAtRef = useRef<number | null>(null);
   const [isViewportMobile, setIsViewportMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
@@ -435,11 +287,68 @@ const ApnaSchoolRouter: React.FC = () => {
     }
   }, [currentUser, rolePage]);
 
+  // Enforce biometric app-open lock when opening a fresh session for an enrolled user
+  useEffect(() => {
+    if (!currentUser) {
+      setBiometricLocked(false);
+      setShowBiometricModal(false);
+      return;
+    }
+    const activeUid = currentUser.uid || firebaseUser?.uid || currentUser.id;
+    const stored = getStoredBiometricProfile();
+    setBiometricProfile(stored);
+    if (
+      stored &&
+      stored.uid === activeUid &&
+      stored.lockEnabled &&
+      !isSessionBiometricUnlocked(activeUid)
+    ) {
+      setBiometricLocked(true);
+    } else {
+      setBiometricLocked(false);
+    }
+  }, [currentUser, firebaseUser?.uid]);
+
+  // Auto-lock when returning after >= 20s in background on mobile/browser
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      const activeUid = currentUser ? currentUser.uid || firebaseUser?.uid || currentUser.id : '';
+      if (
+        hiddenAt &&
+        Date.now() - hiddenAt >= 20000 &&
+        currentUser &&
+        biometricProfile &&
+        biometricProfile.uid === activeUid &&
+        biometricProfile.lockEnabled
+      ) {
+        clearSessionBiometricUnlocked();
+        setBiometricLocked(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [currentUser, firebaseUser?.uid, biometricProfile]);
+
+  // Enforce mandatory password change on first login (mustChangePassword === true)
+  useEffect(() => {
+    if (currentUser?.mustChangePassword) {
+      setIsFirstLoginModal(true);
+      setShowChangePwModal(true);
+    }
+  }, [currentUser?.mustChangePassword]);
+
   const useMobileForAdmin =
     adminViewPref === 'mobile' || (adminViewPref === 'auto' && isViewportMobile);
 
   const navigateCommon = (target: CommonPage) => {
-    const order: CommonPage[] = ['splash', 'onboarding', 'landing', 'login', 'signup', 'forgot'];
+    const order: CommonPage[] = ['splash', 'onboarding', 'landing', 'login', 'forgot'];
     setCommonDir(order.indexOf(target) >= order.indexOf(commonPage) ? 'forward' : 'back');
     setCommonPage(target);
   };
@@ -465,27 +374,19 @@ const ApnaSchoolRouter: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    clearSessionBiometricUnlocked();
+    setBiometricLocked(false);
+    setShowBiometricModal(false);
     await logout();
     setShowChangePwModal(false);
+    setIsFirstLoginModal(false);
     setAdminViewPref('auto');
     setCommonDir('back');
     setCommonPage('login');
   };
 
-  // Show Splash first only when not yet signed in or before authReady settles
-  if (commonPage === 'splash' && !firebaseUser) {
-    return (
-      <SplashScreen
-        onComplete={() => {
-          setCommonDir('forward');
-          setCommonPage('login');
-        }}
-        onJumpToLogin={() => navigateCommon('login')}
-      />
-    );
-  }
-
-  if (!authReady || (firebaseUser && firebaseUser.emailVerified && loadingData && !currentUser)) {
+  // Wait for persisted session restoration before showing Splash/Login so signed-in users never re-login
+  if (!authReady || (firebaseUser && loadingData && !currentUser)) {
     return (
       <div className="min-h-screen bg-[#F6F8FB] flex flex-col items-center justify-center p-6 gap-4">
         <ApnaSchoolLogo size="md" variant="circle" layout="vertical" />
@@ -502,12 +403,49 @@ const ApnaSchoolRouter: React.FC = () => {
     );
   }
 
-  if (needsEmailVerification && commonPage !== 'signup') {
-    return <EmailVerificationGate />;
+  // Show Splash first only when not yet signed in
+  if (commonPage === 'splash' && !firebaseUser) {
+    return (
+      <SplashScreen
+        onComplete={() => {
+          setCommonDir('forward');
+          setCommonPage('login');
+        }}
+        onJumpToLogin={() => navigateCommon('login')}
+      />
+    );
   }
 
-  if (needsOnboarding && commonPage !== 'signup') {
-    return <CampusOnboardingGate />;
+  // Signed into Firebase Auth without an assigned role document
+  if (firebaseUser && !currentUser) {
+    if (isSuperAdminEmail(firebaseUser.email) && !firebaseUser.emailVerified) {
+      return (
+        <SuperAdminVerifyScreen
+          email={firebaseUser.email || ''}
+          onResend={resendVerificationEmail}
+          onRefresh={refreshVerificationStatus}
+          onLogout={() => void handleLogout()}
+        />
+      );
+    }
+
+    return (
+      <AccountBlockedScreen
+        title="Account Not Provisioned"
+        message="This login does not have an active ApnaSchool role profile. Please sign in with the User ID and Password issued by your School Principal or Super Admin."
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
+  if (currentUser && (currentUser.status === 'Suspended' || currentUser.active === false)) {
+    return (
+      <AccountBlockedScreen
+        title="Account Suspended"
+        message="Your ApnaSchool account has been temporarily suspended. Contact your School Principal or Super Admin to restore access."
+        onLogout={() => void handleLogout()}
+      />
+    );
   }
 
   // Unauthenticated Common Pages
@@ -522,11 +460,62 @@ const ApnaSchoolRouter: React.FC = () => {
         )}
         {commonPage === 'landing' && <LandingPage onNavigate={navigateCommon} />}
         {commonPage === 'login' && <LoginPage onNavigate={navigateCommon} />}
-        {commonPage === 'signup' && <SignupPage onNavigate={navigateCommon} />}
         {commonPage === 'forgot' && <ForgotPasswordPage onNavigate={navigateCommon} />}
       </PageTransition>
     );
   }
+
+  const activeUid = currentUser.uid || firebaseUser?.uid || currentUser.id;
+
+  // Device fingerprint unlock gate when opening or returning to the app
+  if (biometricLocked) {
+    return (
+      <BiometricLockScreen
+        user={currentUser}
+        roleLabel={getRoleDisplayName(currentUser.role)}
+        onUnlocked={() => {
+          markSessionBiometricUnlocked(activeUid);
+          setBiometricLocked(false);
+        }}
+        onSignOutFallback={() => void handleLogout()}
+      />
+    );
+  }
+
+  const isBiometricUserMatch = Boolean(biometricProfile && biometricProfile.uid === activeUid);
+  const isBiometricConfigured = Boolean(
+    isBiometricUserMatch &&
+      (biometricProfile?.lockEnabled || biometricProfile?.hasLoginCredential)
+  );
+  const isBiometricLockOn = Boolean(isBiometricUserMatch && biometricProfile?.lockEnabled);
+
+  const handleOpenBiometric = () => setShowBiometricModal(true);
+  const handleLockAppNow = isBiometricLockOn
+    ? () => {
+        clearSessionBiometricUnlocked();
+        setBiometricLocked(true);
+      }
+    : undefined;
+
+  const biometricSecurityModal = (
+    <BiometricSecurityModal
+      open={showBiometricModal}
+      user={currentUser}
+      roleLabel={getRoleDisplayName(currentUser.role)}
+      biometricProfile={biometricProfile}
+      onProfileChange={(next) => {
+        setBiometricProfile(next);
+        if (next && next.lockEnabled) {
+          markSessionBiometricUnlocked(activeUid);
+        }
+      }}
+      onLockNow={() => {
+        clearSessionBiometricUnlocked();
+        setBiometricLocked(true);
+      }}
+      onClose={() => setShowBiometricModal(false)}
+    />
+  );
 
   const pendingSaResets = resetRequests.filter(
     (r) => r.authorityRole === UserRole.SUPER_ADMIN && r.status === 'Pending'
@@ -573,12 +562,16 @@ const ApnaSchoolRouter: React.FC = () => {
               setIsFirstLoginModal(false);
               setShowChangePwModal(true);
             }}
+            onOpenBiometric={handleOpenBiometric}
+            onLockApp={handleLockAppNow}
             onLogout={handleLogout}
           >
             <SuperAdminPages
               activePage={rolePage as SuperAdminPage}
               onNavigate={(p) => navigateRolePage(p)}
               isMobileView
+              onOpenBiometric={handleOpenBiometric}
+              biometricEnabled={isBiometricConfigured}
             />
           </MobileAppLayout>
         ) : (
@@ -594,12 +587,16 @@ const ApnaSchoolRouter: React.FC = () => {
               setIsFirstLoginModal(false);
               setShowChangePwModal(true);
             }}
+            onOpenBiometric={handleOpenBiometric}
+            onLockApp={handleLockAppNow}
             onLogout={handleLogout}
           >
             <SuperAdminPages
               activePage={rolePage as SuperAdminPage}
               onNavigate={(p) => navigateRolePage(p)}
               isMobileView={false}
+              onOpenBiometric={handleOpenBiometric}
+              biometricEnabled={isBiometricConfigured}
             />
           </DesktopLayout>
         )}
@@ -611,11 +608,15 @@ const ApnaSchoolRouter: React.FC = () => {
           isFirstLogin={isFirstLoginModal}
           onSave={async (pw) => {
             const res = await changePassword(currentUser.id, pw);
-            if (res.ok) setShowChangePwModal(false);
+            if (res.ok) {
+              setShowChangePwModal(false);
+              setIsFirstLoginModal(false);
+            }
             return res;
           }}
           onSkip={() => setShowChangePwModal(false)}
         />
+        {biometricSecurityModal}
       </>
     );
   }
@@ -658,6 +659,8 @@ const ApnaSchoolRouter: React.FC = () => {
               setIsFirstLoginModal(false);
               setShowChangePwModal(true);
             }}
+            onOpenBiometric={handleOpenBiometric}
+            onLockApp={handleLockAppNow}
             onLogout={handleLogout}
           >
             <PrincipalPages
@@ -679,6 +682,8 @@ const ApnaSchoolRouter: React.FC = () => {
               setIsFirstLoginModal(false);
               setShowChangePwModal(true);
             }}
+            onOpenBiometric={handleOpenBiometric}
+            onLockApp={handleLockAppNow}
             onLogout={handleLogout}
           >
             <PrincipalPages
@@ -696,11 +701,15 @@ const ApnaSchoolRouter: React.FC = () => {
           isFirstLogin={isFirstLoginModal}
           onSave={async (pw) => {
             const res = await changePassword(currentUser.id, pw);
-            if (res.ok) setShowChangePwModal(false);
+            if (res.ok) {
+              setShowChangePwModal(false);
+              setIsFirstLoginModal(false);
+            }
             return res;
           }}
           onSkip={() => setShowChangePwModal(false)}
         />
+        {biometricSecurityModal}
       </>
     );
   }
@@ -737,6 +746,8 @@ const ApnaSchoolRouter: React.FC = () => {
             setIsFirstLoginModal(false);
             setShowChangePwModal(true);
           }}
+          onOpenBiometric={handleOpenBiometric}
+          onLockApp={handleLockAppNow}
           onLogout={handleLogout}
         >
           <TeacherPages
@@ -757,11 +768,15 @@ const ApnaSchoolRouter: React.FC = () => {
           isFirstLogin={isFirstLoginModal}
           onSave={async (pw) => {
             const res = await changePassword(currentUser.id, pw);
-            if (res.ok) setShowChangePwModal(false);
+            if (res.ok) {
+              setShowChangePwModal(false);
+              setIsFirstLoginModal(false);
+            }
             return res;
           }}
           onSkip={() => setShowChangePwModal(false)}
         />
+        {biometricSecurityModal}
       </>
     );
   }
@@ -798,6 +813,8 @@ const ApnaSchoolRouter: React.FC = () => {
             setIsFirstLoginModal(false);
             setShowChangePwModal(true);
           }}
+          onOpenBiometric={handleOpenBiometric}
+          onLockApp={handleLockAppNow}
           onLogout={handleLogout}
         >
           <StudentPages
@@ -818,11 +835,15 @@ const ApnaSchoolRouter: React.FC = () => {
           isFirstLogin={isFirstLoginModal}
           onSave={async (pw) => {
             const res = await changePassword(currentUser.id, pw);
-            if (res.ok) setShowChangePwModal(false);
+            if (res.ok) {
+              setShowChangePwModal(false);
+              setIsFirstLoginModal(false);
+            }
             return res;
           }}
           onSkip={() => setShowChangePwModal(false)}
         />
+        {biometricSecurityModal}
       </>
     );
   }
@@ -857,6 +878,8 @@ const ApnaSchoolRouter: React.FC = () => {
           setIsFirstLoginModal(false);
           setShowChangePwModal(true);
         }}
+        onOpenBiometric={handleOpenBiometric}
+        onLockApp={handleLockAppNow}
         onLogout={handleLogout}
       >
         <ParentPages
@@ -877,11 +900,15 @@ const ApnaSchoolRouter: React.FC = () => {
         isFirstLogin={isFirstLoginModal}
         onSave={async (pw) => {
           const res = await changePassword(currentUser.id, pw);
-          if (res.ok) setShowChangePwModal(false);
+          if (res.ok) {
+            setShowChangePwModal(false);
+            setIsFirstLoginModal(false);
+          }
           return res;
         }}
         onSkip={() => setShowChangePwModal(false)}
       />
+      {biometricSecurityModal}
     </>
   );
 };

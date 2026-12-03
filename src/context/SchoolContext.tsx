@@ -3,11 +3,9 @@ import {
   User as FirebaseUser,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
-  reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   updatePassword,
   updateProfile,
@@ -15,6 +13,7 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -23,21 +22,28 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   OperationType,
-  SUPER_ADMIN_EMAIL,
   auth,
+  buildSyntheticEmail,
   db,
   formatAuthError,
   formatFirestoreErrorMessage,
-  googleProvider,
+  getProvisioningAuth,
+  getSuperAdminCodeForEmail,
   handleFirestoreError,
+  isSuperAdminEmail,
   sha256Hex,
   uploadFileToStorage,
 } from '../lib/firebase';
+import {
+  markSessionBiometricUnlocked,
+  updateBiometricEncryptedPassword,
+} from '../lib/biometric';
 import { BLUEPRINT_LIMITS, sanitizeId, sanitizeString, todayIsoDate } from '../lib/validation';
 import {
   AttendanceEntry,
@@ -166,13 +172,18 @@ interface InviteSecretDoc {
   activationCode: string;
 }
 
+export interface PasswordResetResult {
+  userId: string;
+  newPassword: string;
+  requiresBlazeAdminSdk?: boolean;
+  message?: string;
+}
+
 interface SchoolContextValue {
   authReady: boolean;
   loadingData: boolean;
   firebaseUser: FirebaseUser | null;
   currentUser: UserAccount | null;
-  needsEmailVerification: boolean;
-  needsOnboarding: boolean;
   schools: School[];
   users: UserAccount[];
   classes: ClassRoom[];
@@ -190,27 +201,10 @@ interface SchoolContextValue {
   logs: AuditLog[];
   platformSettings: PlatformSettings;
 
-  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
-  loginWithEmail: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  registerWithEmail: (
-    email: string,
-    password: string,
-    name: string
-  ) => Promise<{ ok: boolean; needsVerification?: boolean; error?: string }>;
-  sendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
-  refreshAuthUser: () => Promise<boolean>;
+  loginWithUserId: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
-  claimMemberInvite: (
-    memberCode: string,
-    activationCode: string
-  ) => Promise<{ ok: boolean; user?: UserAccount; error?: string }>;
-  registerNewSchoolAndPrincipal: (input: {
-    schoolName: string;
-    city: string;
-    plan: School['plan'];
-    principalName: string;
-    phone?: string;
-  }) => Promise<{ ok: boolean; school?: School; user?: UserAccount; error?: string }>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshVerificationStatus: () => Promise<{ verified: boolean; error?: string }>;
   logout: () => Promise<void>;
   changePassword: (userId: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   updateUserAvatar: (file: File) => Promise<string>;
@@ -223,9 +217,24 @@ interface SchoolContextValue {
     subject?: string;
     assignedClasses?: string[];
     className?: string;
+    sectionName?: string;
     rollNumber?: string;
     linkedStudentId?: string;
+    linkedStudentIds?: string[];
   }) => Promise<UserAccount>;
+  toggleUserStatus: (userId: string) => Promise<void>;
+  updateMemberDetails: (
+    userId: string,
+    patch: {
+      name?: string;
+      subject?: string;
+      assignedClasses?: string[];
+      className?: string;
+      sectionName?: string;
+      rollNumber?: string;
+      linkedStudentIds?: string[];
+    }
+  ) => Promise<void>;
   addSchool: (input: { name: string; city: string; plan: School['plan'] }) => Promise<School>;
   toggleSchoolStatus: (schoolId: string) => Promise<void>;
   markSchoolBillingPaid: (schoolId: string) => Promise<void>;
@@ -233,8 +242,8 @@ interface SchoolContextValue {
     userId: string,
     reason: string
   ) => Promise<{ ok: boolean; authority?: string; error?: string }>;
-  approvePasswordReset: (requestId: string) => Promise<{ userId: string; newPassword: string } | null>;
-  directResetUserPassword: (userId: string) => Promise<{ userId: string; newPassword: string } | null>;
+  approvePasswordReset: (requestId: string) => Promise<PasswordResetResult | null>;
+  directResetUserPassword: (userId: string) => Promise<PasswordResetResult | null>;
   markClassAttendance: (
     className: string,
     date: string,
@@ -245,6 +254,15 @@ interface SchoolContextValue {
     attachmentFile?: File | null
   ) => Promise<void>;
   toggleHomeworkComplete: (homeworkId: string, studentId: string) => Promise<void>;
+  addExam: (input: {
+    name: string;
+    className: string;
+    subject: string;
+    examDate?: string;
+    totalMarks: number;
+  }) => Promise<void>;
+  toggleExamStatus: (examId: string) => Promise<void>;
+  deleteExam: (examId: string) => Promise<void>;
   upsertExamMark: (mark: Omit<ExamMark, 'id'>) => Promise<void>;
   payFeeChallan: (feeId: string, method?: PaymentRecord['method']) => Promise<void>;
   createFeeChallan: (input: { studentId: string; month: string; amount: number; dueDate: string }) => Promise<void>;
@@ -268,6 +286,13 @@ interface SchoolContextValue {
     classTeacherId: string;
     room: string;
   }) => Promise<void>;
+  addSubject: (input: {
+    name: string;
+    code?: string;
+    className?: string;
+    teacherId?: string;
+  }) => Promise<void>;
+  deleteSubject: (subjectId: string) => Promise<void>;
   addTimetableSlot: (input: {
     day: TimetableSlot['day'];
     period: number;
@@ -277,6 +302,7 @@ interface SchoolContextValue {
     teacherId: string;
     room: string;
   }) => Promise<void>;
+  deleteTimetableSlot: (slotId: string) => Promise<void>;
   updatePlatformSettings: (settings: PlatformSettings) => Promise<void>;
 }
 
@@ -315,7 +341,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [marks, setMarks] = useState<ExamMark[]>([]);
   const [fees, setFees] = useState<FeeChallan[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
-  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [campusNotices, setCampusNotices] = useState<NoticeItem[]>([]);
+  const [platformNotices, setPlatformNotices] = useState<NoticeItem[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
@@ -339,16 +366,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
-  // Merge claimed /users docs + enrollment records + invite secrets into unified directory for UI
+  // Merge /users docs + legacy enrollments + invite secrets into unified directory for UI
   const users = useMemo<UserAccount[]>(() => {
     const byId = new Map<string, UserAccount>();
 
-    // Start with role directories (students, teachers, parents)
     [...teacherDocs, ...studentDocs, ...parentDocs].forEach((u) => {
       byId.set(u.id, u);
     });
 
-    // Merge enrollments (gives principals & unclaimed invites)
     enrollments.forEach((enr) => {
       const existing = byId.get(enr.memberCode);
       const secret = inviteSecrets[enr.memberCode]?.activationCode;
@@ -367,22 +392,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         linkedStudentId: enr.linkedStudentId ?? existing?.linkedStudentId,
         linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : existing?.linkedStudentIds,
         claimStatus: enr.claimStatus,
-        password: secret || (enr.claimStatus === 'Claimed' ? 'Claimed' : 'Protected'),
+        password: secret || (enr.claimStatus === 'Claimed' ? 'Changed by user' : 'Protected'),
         mustChangePassword: enr.claimStatus === 'Unclaimed',
         status: existing?.status || 'Active',
+        active: existing?.active ?? true,
         createdAt: existing?.createdAt || formatTs(enr.createdAt),
       });
     });
 
-    // Overlay live /users/{uid} profiles (avatarUrl, attendancePercent, status, live UID)
     claimedUsers.forEach((cu) => {
       const prev = byId.get(cu.id);
       const secret = inviteSecrets[cu.id]?.activationCode;
+      const displayPw =
+        cu.mustChangePassword === false ? 'Changed by user' : secret || prev?.password || 'Protected';
       byId.set(cu.id, {
         ...prev,
         ...cu,
-        password: secret || prev?.password || 'Protected',
-        claimStatus: 'Claimed',
+        password: displayPw,
+        claimStatus: cu.mustChangePassword ? 'Unclaimed' : 'Claimed',
         teacherUids: prev?.teacherUids,
         parentUids: prev?.parentUids,
       });
@@ -394,6 +421,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return Array.from(byId.values());
   }, [teacherDocs, studentDocs, parentDocs, enrollments, inviteSecrets, claimedUsers, profileDoc, privatePhone]);
+
+  const notices = useMemo<NoticeItem[]>(() => {
+    const role = profileDoc?.role;
+    const filteredPlatform = platformNotices.filter((n) => {
+      if (role === UserRole.SUPER_ADMIN) return true;
+      if (role === UserRole.PRINCIPAL) return n.audience === 'All' || n.audience === 'Principals';
+      return n.audience === 'All';
+    });
+    const merged = new Map<string, NoticeItem>();
+    [...campusNotices, ...filteredPlatform].forEach((n) => {
+      merged.set(n.id, n);
+    });
+    return Array.from(merged.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [campusNotices, platformNotices, profileDoc?.role]);
 
   // Merge per-student submission completions into homework items
   const enrichedHomework = useMemo<HomeworkItem[]>(() => {
@@ -421,7 +462,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setMarks([]);
     setFees([]);
     setPayments([]);
-    setNotices([]);
+    setCampusNotices([]);
+    setPlatformNotices([]);
     setMessages([]);
     setResetRequests([]);
     setLogs([]);
@@ -454,38 +496,46 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      if (!fbUser.emailVerified) {
-        setProfileDoc(null);
-        setLoadingData(false);
-        setAuthReady(true);
-        return;
-      }
-
       setLoadingData(true);
 
       try {
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
 
-        if (!snap.exists() && fbUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
-          // Auto-bootstrap Super Admin profile
+        if (
+          !snap.exists() &&
+          fbUser.emailVerified &&
+          isSuperAdminEmail(fbUser.email)
+        ) {
+          // Auto-bootstrap verified Super Admin profile
+          const supCode = getSuperAdminCodeForEmail(fbUser.email);
+          const supEmail = fbUser.email || '';
           const batch = writeBatch(db);
           batch.set(userRef, {
             uid: fbUser.uid,
-            id: 'SUP-001',
+            id: supCode,
             name: sanitizeString(fbUser.displayName || 'Platform Super Admin', BLUEPRINT_LIMITS.USER_NAME_MAX),
             role: UserRole.SUPER_ADMIN,
             schoolId: 'PLATFORM',
             status: 'Active',
+            active: true,
             mustChangePassword: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           batch.set(doc(db, 'users', fbUser.uid, 'private', 'info'), {
             uid: fbUser.uid,
-            email: fbUser.email || SUPER_ADMIN_EMAIL,
+            email: supEmail,
             phone: '',
             schoolId: 'PLATFORM',
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'authLookup', supCode.toLowerCase()), {
+            userId: supCode,
+            authEmail: supEmail,
+            schoolId: 'PLATFORM',
+            role: UserRole.SUPER_ADMIN,
+            active: true,
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
@@ -499,13 +549,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               setLoadingData(false);
             } else {
               const d = docSnap.data();
+              const isActive = d.active !== false && d.status !== 'Suspended';
               setProfileDoc({
                 uid: d.uid,
                 id: d.id,
                 email: fbUser.email || '',
                 avatarUrl: d.avatarUrl || fbUser.photoURL || undefined,
                 password: 'Protected',
-                claimStatus: 'Claimed',
+                claimStatus: d.mustChangePassword ? 'Unclaimed' : 'Claimed',
                 name: d.name,
                 role: d.role as UserRole,
                 schoolId: d.schoolId,
@@ -513,12 +564,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 subject: d.subject,
                 assignedClasses: d.assignedClasses,
                 className: d.className,
+                sectionName: d.sectionName,
                 rollNumber: d.rollNumber,
                 attendancePercent: d.attendancePercent,
                 linkedStudentId: d.linkedStudentId,
                 linkedStudentIds: d.linkedStudentIds,
                 mustChangePassword: Boolean(d.mustChangePassword),
-                status: d.status || 'Active',
+                status: isActive ? 'Active' : 'Suspended',
+                active: isActive,
                 createdAt: formatTs(d.createdAt),
               });
             }
@@ -539,7 +592,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           },
           () => {
-            // Optional private info doc may not exist yet prior to onboarding
+            // Optional private info doc may not exist
           }
         );
       } catch (err) {
@@ -558,7 +611,12 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // 2. Role-scoped Real-Time Firestore Listeners (strictly matches firestore.rules allow get / allow list)
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified || !profileDoc) {
+    if (!firebaseUser || !profileDoc) {
+      return;
+    }
+
+    if (profileDoc.status === 'Suspended' || profileDoc.active === false) {
+      setLoadingData(false);
       return;
     }
 
@@ -569,7 +627,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     setLoadingData(true);
 
-    // Settings document (all verified users can get /settings/global)
+    // Settings document
     unsubs.push(
       onSnapshot(
         doc(db, 'settings', 'global'),
@@ -583,9 +641,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
           }
         },
-        () => {
-          // Ignore if global settings doc hasn't been created by Super Admin yet
-        }
+        () => {}
       )
     );
 
@@ -593,7 +649,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (role === UserRole.SUPER_ADMIN) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'schools'),
+          query(collection(db, 'schools'), limit(200)),
           (snap) => {
             const list: School[] = snap.docs.map((d) => {
               const x = d.data();
@@ -619,9 +675,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setSchools(list);
             setLoadingData(false);
 
-            // Load inviteSecrets for Super Admin visibility on Principals
             list.forEach((sch) => {
-              getDocs(collection(db, 'schools', sch.id, 'inviteSecrets'))
+              getDocs(query(collection(db, 'schools', sch.id, 'inviteSecrets'), limit(50)))
                 .then((secSnap) => {
                   setInviteSecrets((prev) => {
                     const next = { ...prev };
@@ -632,9 +687,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     return next;
                   });
                 })
-                .catch(() => {
-                  // ignore empty subcollections
-                });
+                .catch(() => {});
             });
           },
           (err) => triggerBoundaryError(err, OperationType.LIST, 'schools')
@@ -643,7 +696,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          collection(db, 'users'),
+          query(collection(db, 'users'), limit(200)),
           (snap) => {
             setClaimedUsers(
               snap.docs.map((d) => {
@@ -653,7 +706,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   id: x.id,
                   avatarUrl: x.avatarUrl,
                   password: 'Protected',
-                  claimStatus: 'Claimed',
+                  claimStatus: x.mustChangePassword ? 'Unclaimed' : 'Claimed',
                   name: x.name,
                   role: x.role as UserRole,
                   schoolId: x.schoolId,
@@ -661,12 +714,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   subject: x.subject,
                   assignedClasses: x.assignedClasses,
                   className: x.className,
+                  sectionName: x.sectionName,
                   rollNumber: x.rollNumber,
                   attendancePercent: x.attendancePercent,
                   linkedStudentId: x.linkedStudentId,
                   linkedStudentIds: x.linkedStudentIds,
                   mustChangePassword: Boolean(x.mustChangePassword),
                   status: x.status || 'Active',
+                  active: x.active !== false && x.status !== 'Suspended',
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -678,7 +733,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          collection(db, 'enrollments'),
+          query(collection(db, 'enrollments'), limit(200)),
           (snap) => {
             setEnrollments(snap.docs.map((d) => d.data() as EnrollmentDoc));
           },
@@ -688,7 +743,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          collection(db, 'announcements'),
+          query(collection(db, 'announcements'), limit(200)),
           (snap) => {
             const list = snap.docs.map((d) => {
               const x = d.data();
@@ -706,7 +761,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 priority: x.priority || 'Normal',
               } as NoticeItem;
             });
-            setNotices(list.sort((a, b) => b.date.localeCompare(a.date)));
+            setCampusNotices(list.sort((a, b) => b.date.localeCompare(a.date)));
           },
           (err) => triggerBoundaryError(err, OperationType.LIST, 'announcements')
         )
@@ -714,7 +769,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          collection(db, 'resetRequests'),
+          query(collection(db, 'resetRequests'), limit(200)),
           (snap) => {
             setResetRequests(
               snap.docs.map((d) => {
@@ -802,7 +857,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'users'), where('principalUid', '==', uid)),
+          query(collection(db, 'users'), where('principalUid', '==', uid), limit(200)),
           (snap) => {
             setClaimedUsers(
               snap.docs.map((d) => {
@@ -812,7 +867,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   id: x.id,
                   avatarUrl: x.avatarUrl,
                   password: 'Protected',
-                  claimStatus: 'Claimed',
+                  claimStatus: x.mustChangePassword ? 'Unclaimed' : 'Claimed',
                   name: x.name,
                   role: x.role as UserRole,
                   schoolId: x.schoolId,
@@ -820,12 +875,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   subject: x.subject,
                   assignedClasses: x.assignedClasses,
                   className: x.className,
+                  sectionName: x.sectionName,
                   rollNumber: x.rollNumber,
                   attendancePercent: x.attendancePercent,
                   linkedStudentId: x.linkedStudentId,
                   linkedStudentIds: x.linkedStudentIds,
                   mustChangePassword: Boolean(x.mustChangePassword),
                   status: x.status || 'Active',
+                  active: x.active !== false && x.status !== 'Suspended',
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -837,7 +894,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'enrollments'), where('principalUid', '==', uid)),
+          query(collection(db, 'enrollments'), where('principalUid', '==', uid), limit(200)),
           (snap) => setEnrollments(snap.docs.map((d) => d.data() as EnrollmentDoc)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'enrollments')
         )
@@ -845,7 +902,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'schools', schoolId, 'inviteSecrets'), where('principalUid', '==', uid)),
+          query(collection(db, 'schools', schoolId, 'inviteSecrets'), where('principalUid', '==', uid), limit(200)),
           (snap) => {
             const map: Record<string, InviteSecretDoc> = {};
             snap.docs.forEach((d) => {
@@ -860,7 +917,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'students'), where('principalUid', '==', uid)),
+          query(collection(db, 'students'), where('principalUid', '==', uid), limit(200)),
           (snap) => {
             setStudentDocs(
               snap.docs.map((d) => {
@@ -881,6 +938,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   parentUids: x.parentUids,
                   mustChangePassword: !x.studentUid,
                   status: x.status || 'Active',
+                  active: x.status !== 'Suspended',
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -892,7 +950,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'teachers'), where('principalUid', '==', uid)),
+          query(collection(db, 'teachers'), where('principalUid', '==', uid), limit(200)),
           (snap) => {
             setTeacherDocs(
               snap.docs.map((d) => {
@@ -909,6 +967,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   assignedClasses: x.assignedClasses,
                   mustChangePassword: !x.teacherUid,
                   status: x.status || 'Active',
+                  active: x.status !== 'Suspended',
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -920,7 +979,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'parents'), where('principalUid', '==', uid)),
+          query(collection(db, 'parents'), where('principalUid', '==', uid), limit(200)),
           (snap) => {
             setParentDocs(
               snap.docs.map((d) => {
@@ -937,6 +996,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   linkedStudentIds: x.linkedStudentIds,
                   mustChangePassword: !x.parentUid,
                   status: x.status || 'Active',
+                  active: x.status !== 'Suspended',
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -948,7 +1008,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'classes'), where('principalUid', '==', uid)),
+          query(collection(db, 'classes'), where('principalUid', '==', uid), limit(200)),
           (snap) => setClasses(snap.docs.map((d) => d.data() as ClassRoom)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'classes')
         )
@@ -956,7 +1016,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'subjects'), where('principalUid', '==', uid)),
+          query(collection(db, 'subjects'), where('principalUid', '==', uid), limit(200)),
           (snap) => setSubjects(snap.docs.map((d) => d.data() as SubjectItem)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'subjects')
         )
@@ -964,7 +1024,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'timetable'), where('principalUid', '==', uid)),
+          query(collection(db, 'timetable'), where('principalUid', '==', uid), limit(200)),
           (snap) => setTimetable(snap.docs.map((d) => d.data() as TimetableSlot)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'timetable')
         )
@@ -972,7 +1032,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'attendance'), where('principalUid', '==', uid)),
+          query(collection(db, 'attendance'), where('principalUid', '==', uid), limit(200)),
           (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
         )
@@ -980,7 +1040,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'homework'), where('principalUid', '==', uid)),
+          query(collection(db, 'homework'), where('principalUid', '==', uid), limit(200)),
           (snap) =>
             setHomework(
               snap.docs.map((d) => {
@@ -997,7 +1057,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'exams'), where('principalUid', '==', uid)),
+          query(collection(db, 'exams'), where('principalUid', '==', uid), limit(200)),
           (snap) => setExams(snap.docs.map((d) => d.data() as ExamItem)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'exams')
         )
@@ -1005,7 +1065,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'results'), where('principalUid', '==', uid)),
+          query(collection(db, 'results'), where('principalUid', '==', uid), limit(200)),
           (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
         )
@@ -1013,7 +1073,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'fees'), where('principalUid', '==', uid)),
+          query(collection(db, 'fees'), where('principalUid', '==', uid), limit(200)),
           (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
         )
@@ -1021,7 +1081,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'payments'), where('principalUid', '==', uid)),
+          query(collection(db, 'payments'), where('principalUid', '==', uid), limit(200)),
           (snap) =>
             setPayments(
               snap.docs.map((d) => {
@@ -1038,9 +1098,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'announcements'), where('principalUid', '==', uid)),
+          query(collection(db, 'announcements'), where('principalUid', '==', uid), limit(200)),
           (snap) =>
-            setNotices(
+            setCampusNotices(
               snap.docs
                 .map((d) => {
                   const x = d.data();
@@ -1057,7 +1117,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'resetRequests'), where('principalUid', '==', uid)),
+          query(collection(db, 'announcements'), where('schoolId', '==', 'PLATFORM'), limit(50)),
+          (snap) =>
+            setPlatformNotices(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  date: x.date || formatTs(x.createdAt),
+                } as NoticeItem;
+              })
+            ),
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'resetRequests'), where('principalUid', '==', uid), limit(200)),
           (snap) =>
             setResetRequests(
               snap.docs.map((d) => {
@@ -1074,7 +1151,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'logs'), where('principalUid', '==', uid)),
+          query(collection(db, 'logs'), where('principalUid', '==', uid), limit(100)),
           (snap) =>
             setLogs(
               snap.docs.map((d) => {
@@ -1143,6 +1220,30 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'subjects'),
+          (snap) => {
+            if (snap.exists()) {
+              setSubjects((snap.data().items || []) as SubjectItem[]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', schoolId, 'feeds', 'exams'),
+          (snap) => {
+            if (snap.exists()) {
+              setExams((snap.data().items || []) as ExamItem[]);
+            }
+          },
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
           doc(db, 'schools', schoolId, 'feeds', 'timetable'),
           (snap) => {
             if (snap.exists()) {
@@ -1176,7 +1277,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           doc(db, 'schools', schoolId, 'feeds', 'notices'),
           (snap) => {
             if (snap.exists()) {
-              setNotices((snap.data().items || []) as NoticeItem[]);
+              setCampusNotices((snap.data().items || []) as NoticeItem[]);
             }
           },
           () => {}
@@ -1185,7 +1286,24 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'messages'), where('participantUids', 'array-contains', uid)),
+          query(collection(db, 'announcements'), where('schoolId', '==', 'PLATFORM'), limit(50)),
+          (snap) =>
+            setPlatformNotices(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  ...x,
+                  date: x.date || formatTs(x.createdAt),
+                } as NoticeItem;
+              })
+            ),
+          () => {}
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), where('participantUids', 'array-contains', uid), limit(200)),
           (snap) =>
             setMessages(
               snap.docs.map((d) => {
@@ -1205,7 +1323,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (role === UserRole.TEACHER) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'students'), where('teacherUids', 'array-contains', uid)),
+          query(collection(db, 'students'), where('teacherUids', 'array-contains', uid), limit(200)),
           (snap) => {
             setStudentDocs(
               snap.docs.map((d) => {
@@ -1237,7 +1355,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'attendance'), where('markedByUid', '==', uid)),
+          query(collection(db, 'attendance'), where('markedByUid', '==', uid), limit(200)),
           (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
         )
@@ -1245,7 +1363,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'results'), where('gradedByUid', '==', uid)),
+          query(collection(db, 'results'), where('gradedByUid', '==', uid), limit(200)),
           (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
         )
@@ -1270,6 +1388,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   schoolId: x.schoolId,
                   principalUid: x.principalUid,
                   className: x.className,
+                  sectionName: x.sectionName,
                   rollNumber: x.rollNumber,
                   attendancePercent: x.attendancePercent,
                   mustChangePassword: false,
@@ -1285,7 +1404,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'attendance'), where('studentUid', '==', uid)),
+          query(collection(db, 'attendance'), where('studentUid', '==', uid), limit(200)),
           (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
         )
@@ -1293,7 +1412,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'results'), where('studentUid', '==', uid)),
+          query(collection(db, 'results'), where('studentUid', '==', uid), limit(200)),
           (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
         )
@@ -1301,25 +1420,34 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'fees'), where('studentUid', '==', uid)),
+          query(collection(db, 'fees'), where('studentUid', '==', uid), limit(200)),
           (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
         )
       );
     }
 
-    // PARENT SPECIFIC LISTENERS
+    // PARENT SPECIFIC LISTENERS (supports single or multiple linked children)
     if (role === UserRole.PARENT) {
-      const linkedId = profileDoc.linkedStudentId;
-      if (linkedId) {
-        unsubs.push(
-          onSnapshot(
-            doc(db, 'students', linkedId),
-            (snap) => {
-              if (snap.exists()) {
-                const x = snap.data();
-                setStudentDocs([
-                  {
+      const linkedIds = Array.from(
+        new Set(
+          [
+            ...(profileDoc.linkedStudentIds || []),
+            ...(profileDoc.linkedStudentId ? [profileDoc.linkedStudentId] : []),
+          ].filter(Boolean)
+        )
+      );
+
+      if (linkedIds.length > 0) {
+        const studentMap = new Map<string, UserAccount>();
+        linkedIds.forEach((sid) => {
+          unsubs.push(
+            onSnapshot(
+              doc(db, 'students', sid),
+              (snap) => {
+                if (snap.exists()) {
+                  const x = snap.data();
+                  studentMap.set(sid, {
                     id: x.id,
                     uid: x.studentUid,
                     password: 'Protected',
@@ -1328,6 +1456,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     schoolId: x.schoolId,
                     principalUid: x.principalUid,
                     className: x.className,
+                    sectionName: x.sectionName,
                     rollNumber: x.rollNumber,
                     attendancePercent: x.attendancePercent,
                     teacherUids: x.teacherUids,
@@ -1335,18 +1464,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     mustChangePassword: false,
                     status: x.status || 'Active',
                     createdAt: formatTs(x.createdAt),
-                  },
-                ]);
-              }
-            },
-            () => {}
-          )
-        );
+                  });
+                  setStudentDocs(Array.from(studentMap.values()));
+                }
+              },
+              () => {}
+            )
+          );
+        });
       }
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'attendance'), where('parentUids', 'array-contains', uid)),
+          query(collection(db, 'attendance'), where('parentUids', 'array-contains', uid), limit(200)),
           (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'attendance')
         )
@@ -1354,7 +1484,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'results'), where('parentUids', 'array-contains', uid)),
+          query(collection(db, 'results'), where('parentUids', 'array-contains', uid), limit(200)),
           (snap) => setMarks(snap.docs.map((d) => d.data() as ExamMark)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'results')
         )
@@ -1362,7 +1492,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'fees'), where('parentUids', 'array-contains', uid)),
+          query(collection(db, 'fees'), where('parentUids', 'array-contains', uid), limit(200)),
           (snap) => setFees(snap.docs.map((d) => d.data() as FeeChallan)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'fees')
         )
@@ -1376,32 +1506,42 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Load Student homework completion submissions for Student or Parent
   useEffect(() => {
-    if (!firebaseUser?.emailVerified || !profileDoc) return;
+    if (!firebaseUser || !profileDoc) return;
     if (profileDoc.role !== UserRole.STUDENT && profileDoc.role !== UserRole.PARENT) return;
-    const targetStudentId =
-      profileDoc.role === UserRole.STUDENT ? profileDoc.id : profileDoc.linkedStudentId;
-    const targetUid =
-      profileDoc.role === UserRole.STUDENT
-        ? firebaseUser.uid
-        : studentDocs.find((s) => s.id === targetStudentId)?.uid;
+    if (homework.length === 0) return;
 
-    if (!targetStudentId || !targetUid || homework.length === 0) return;
+    const studentTargets: { id: string; uid: string }[] =
+      profileDoc.role === UserRole.STUDENT
+        ? [{ id: profileDoc.id, uid: firebaseUser.uid }]
+        : studentDocs
+            .filter((s) => Boolean(s.uid))
+            .map((s) => ({ id: s.id, uid: s.uid as string }));
+
+    if (studentTargets.length === 0) return;
 
     let cancelled = false;
     Promise.all(
       homework.map(async (hw) => {
-        try {
-          const subSnap = await getDoc(doc(db, 'homework', hw.id, 'submissions', targetUid));
-          return { hwId: hw.id, completed: subSnap.exists() && subSnap.data().completed === true };
-        } catch {
-          return { hwId: hw.id, completed: false };
-        }
+        const completedIds: string[] = [];
+        await Promise.all(
+          studentTargets.map(async (st) => {
+            try {
+              const subSnap = await getDoc(doc(db, 'homework', hw.id, 'submissions', st.uid));
+              if (subSnap.exists() && subSnap.data().completed === true) {
+                completedIds.push(st.id);
+              }
+            } catch {
+              // ignore unreadable individual submission
+            }
+          })
+        );
+        return { hwId: hw.id, completedIds };
       })
     ).then((results) => {
       if (cancelled) return;
       const map: Record<string, string[]> = {};
       results.forEach((r) => {
-        map[r.hwId] = r.completed ? [targetStudentId] : [];
+        map[r.hwId] = r.completedIds;
       });
       setSubmittedHomeworkIds(map);
     });
@@ -1411,9 +1551,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [firebaseUser, profileDoc, homework, studentDocs]);
 
-  // Automatic Campus UID Propagation for Principals (ensures newly claimed teachers/students/parents are linked cleanly)
+  // Automatic Campus UID Propagation for Principals (ensures linked UIDs stay synced on students/fees/results/attendance)
   useEffect(() => {
-    if (!firebaseUser?.emailVerified || profileDoc?.role !== UserRole.PRINCIPAL) return;
+    if (!firebaseUser || profileDoc?.role !== UserRole.PRINCIPAL) return;
+    if (profileDoc.status === 'Suspended' || profileDoc.active === false) return;
     if (syncingLinksRef.current) return;
 
     const tasks: (() => void)[] = [];
@@ -1555,7 +1696,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const syncFeedBundle = useCallback(
     async (
       schoolId: string,
-      feedType: 'notices' | 'timetable' | 'homework' | 'classes',
+      feedType: 'notices' | 'timetable' | 'homework' | 'classes' | 'subjects' | 'exams',
       items: unknown[]
     ) => {
       if (!auth.currentUser || !schoolId || schoolId === 'PLATFORM') return;
@@ -1593,58 +1734,87 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   // ============================================================================
-  // AUTH & ONBOARDING ACTIONS
+  // ID + PASSWORD AUTHENTICATION ACTIONS (Top-down only, zero public signup)
   // ============================================================================
 
-  const loginWithGoogle = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: formatAuthError(err) };
+  const loginWithUserId = async (identifier: string, password: string) => {
+    const clean = identifier.trim();
+    if (!clean || !password) {
+      return { ok: false, error: 'Please enter both User ID and Password.' };
     }
-  };
 
-  const loginWithEmail = async (email: string, password: string) => {
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      if (!cred.user.emailVerified) {
-        return { ok: true };
+      if (clean.includes('@')) {
+        const cleanEmail = clean.toLowerCase();
+        try {
+          const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+          markSessionBiometricUnlocked(cred.user.uid);
+          return { ok: true };
+        } catch (signInErr) {
+          const code =
+            typeof signInErr === 'object' && signInErr !== null && 'code' in signInErr
+              ? String((signInErr as { code: unknown }).code)
+              : '';
+          if (
+            isSuperAdminEmail(cleanEmail) &&
+            (code === 'auth/invalid-credential' || code === 'auth/user-not-found')
+          ) {
+            try {
+              const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+              try {
+                await sendEmailVerification(cred.user);
+              } catch {
+                // Verification email can also be resent on the verification screen
+              }
+              return { ok: true };
+            } catch (createErr) {
+              const createCode =
+                typeof createErr === 'object' && createErr !== null && 'code' in createErr
+                  ? String((createErr as { code: unknown }).code)
+                  : '';
+              if (createCode === 'auth/email-already-in-use') {
+                return {
+                  ok: false,
+                  error:
+                    'This Super Admin Gmail is already registered with a different password (or Google sign-in). Click "Forgot Password" → "Super Admin Email" to set your password.',
+                };
+              }
+              return { ok: false, error: formatAuthError(createErr) };
+            }
+          }
+          throw signInErr;
+        }
       }
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: formatAuthError(err) };
-    }
-  };
 
-  const registerWithEmail = async (email: string, password: string, name: string) => {
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      if (name.trim()) {
-        await updateProfile(cred.user, { displayName: sanitizeString(name, 100) });
+      const lookupId = sanitizeId(clean.toLowerCase());
+      const lookupSnap = await getDoc(doc(db, 'authLookup', lookupId));
+      if (!lookupSnap.exists()) {
+        if (lookupId === 'sup-001' || lookupId === 'sup-002' || lookupId === 'sup-003') {
+          return {
+            ok: false,
+            error: 'Please sign in with your Super Admin Gmail address first to activate this ID.',
+          };
+        }
+        return { ok: false, error: 'Invalid User ID or Password.' };
       }
-      await sendEmailVerification(cred.user);
-      return { ok: true, needsVerification: true };
-    } catch (err) {
-      return { ok: false, error: formatAuthError(err) };
-    }
-  };
 
-  const sendVerificationEmail = async () => {
-    if (!auth.currentUser) return { ok: false, error: 'Please sign in first.' };
-    try {
-      await sendEmailVerification(auth.currentUser);
+      const lookup = lookupSnap.data() as {
+        authEmail: string;
+        active?: boolean;
+      };
+      if (lookup.active === false) {
+        return {
+          ok: false,
+          error: 'This account is suspended. Contact your School Principal or Super Admin.',
+        };
+      }
+
+      const cred = await signInWithEmailAndPassword(auth, lookup.authEmail, password);
+      markSessionBiometricUnlocked(cred.user.uid);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: formatAuthError(err) };
     }
-  };
-
-  const refreshAuthUser = async () => {
-    if (!auth.currentUser) return false;
-    await reload(auth.currentUser);
-    setFirebaseUser({ ...auth.currentUser } as FirebaseUser);
-    return auth.currentUser.emailVerified;
   };
 
   const sendPasswordReset = async (email: string) => {
@@ -1656,246 +1826,73 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
-  const claimMemberInvite = async (rawCode: string, rawActivation: string) => {
-    if (!auth.currentUser || !auth.currentUser.emailVerified) {
-      return { ok: false, error: 'Please sign in with a verified account first.' };
+  const resendVerificationEmail = async () => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'Not signed in.' };
     }
-    const memberCode = sanitizeId(rawCode.toUpperCase());
-    const activationCode = rawActivation.trim().toUpperCase();
-    if (!BLUEPRINT_LIMITS.MEMBER_CODE_PATTERN.test(memberCode)) {
-      return { ok: false, error: 'Enter a valid campus ID (e.g. PRI-001, TCH-001, STD-001, PRT-001).' };
-    }
-    if (activationCode.length < 4) {
-      return { ok: false, error: 'Enter the activation code issued by your Principal or Super Admin.' };
-    }
-
     try {
-      const enrRef = doc(db, 'enrollments', memberCode);
-      const enrSnap = await getDoc(enrRef);
-      if (!enrSnap.exists()) {
-        return { ok: false, error: `No institutional invitation found for ID "${memberCode}".` };
-      }
-      const enr = enrSnap.data() as EnrollmentDoc;
-      if (enr.claimStatus === 'Claimed') {
-        return { ok: false, error: `Campus ID ${memberCode} has already been claimed.` };
-      }
-
-      const computedHash = await sha256Hex(`${memberCode}:${activationCode}`);
-      if (computedHash !== enr.activationHash) {
-        return { ok: false, error: 'Invalid activation code for this Campus ID.' };
-      }
-
-      const uid = auth.currentUser.uid;
-      const batch = writeBatch(db);
-
-      batch.update(enrRef, {
-        claimStatus: 'Claimed',
-        claimedByUid: uid,
-        claimedHash: computedHash,
-        updatedAt: serverTimestamp(),
-      });
-
-      const userPayload: Record<string, unknown> = {
-        uid,
-        id: memberCode,
-        name: sanitizeString(enr.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
-        role: enr.role,
-        schoolId: enr.schoolId,
-        principalUid: enr.principalUid,
-        status: 'Active',
-        mustChangePassword: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (enr.subject) userPayload.subject = enr.subject;
-      if (enr.assignedClasses) userPayload.assignedClasses = enr.assignedClasses;
-      if (enr.className) userPayload.className = enr.className;
-      if (enr.rollNumber) userPayload.rollNumber = enr.rollNumber;
-      if (enr.linkedStudentId) {
-        userPayload.linkedStudentId = enr.linkedStudentId;
-        userPayload.linkedStudentIds = [enr.linkedStudentId];
-      }
-
-      batch.set(doc(db, 'users', uid), userPayload);
-      batch.set(doc(db, 'users', uid, 'private', 'info'), {
-        uid,
-        email: auth.currentUser.email || '',
-        phone: '',
-        schoolId: enr.schoolId,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (enr.role === UserRole.PRINCIPAL) {
-        batch.update(doc(db, 'schools', enr.schoolId), {
-          principalUid: uid,
-          principalName: sanitizeString(enr.name, BLUEPRINT_LIMITS.USER_NAME_MAX),
-          status: 'Active',
-          updatedAt: serverTimestamp(),
-        });
-      } else if (enr.role === UserRole.TEACHER) {
-        batch.update(doc(db, 'teachers', memberCode), {
-          teacherUid: uid,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (enr.role === UserRole.STUDENT) {
-        batch.update(doc(db, 'students', memberCode), {
-          studentUid: uid,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (enr.role === UserRole.PARENT) {
-        batch.update(doc(db, 'parents', memberCode), {
-          parentUid: uid,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-      await writeAuditLog('Claimed Campus ID', `${memberCode} (${enr.name})`, {
-        uid,
-        id: memberCode,
-        name: enr.name,
-        schoolId: enr.schoolId,
-        principalUid: enr.principalUid,
-      });
-
-      const claimedAccount: UserAccount = {
-        uid,
-        id: memberCode,
-        email: auth.currentUser.email || '',
-        password: 'Protected',
-        claimStatus: 'Claimed',
-        name: enr.name,
-        role: enr.role,
-        schoolId: enr.schoolId,
-        principalUid: enr.principalUid,
-        subject: enr.subject,
-        assignedClasses: enr.assignedClasses,
-        className: enr.className,
-        rollNumber: enr.rollNumber,
-        linkedStudentId: enr.linkedStudentId,
-        linkedStudentIds: enr.linkedStudentId ? [enr.linkedStudentId] : undefined,
-        mustChangePassword: false,
-        status: 'Active',
-        createdAt: todayIsoDate(),
-      };
-
-      return { ok: true, user: claimedAccount };
+      await sendEmailVerification(auth.currentUser);
+      return { ok: true };
     } catch (err) {
-      return { ok: false, error: formatFirestoreErrorMessage(err) };
+      return { ok: false, error: formatAuthError(err) };
     }
   };
 
-  const registerNewSchoolAndPrincipal: SchoolContextValue['registerNewSchoolAndPrincipal'] = async (input) => {
-    if (!auth.currentUser || !auth.currentUser.emailVerified) {
-      return { ok: false, error: 'Please sign in and verify your email before registering a school.' };
+  const refreshVerificationStatus = async () => {
+    if (!auth.currentUser) {
+      return { verified: false, error: 'Not signed in.' };
     }
-
-    const schoolName = sanitizeString(input.schoolName, BLUEPRINT_LIMITS.SCHOOL_NAME_MAX);
-    const city = sanitizeString(input.city, BLUEPRINT_LIMITS.CITY_MAX);
-    const principalName = sanitizeString(input.principalName, BLUEPRINT_LIMITS.USER_NAME_MAX);
-    const phone = sanitizeString(input.phone, BLUEPRINT_LIMITS.PHONE_MAX);
-
-    if (schoolName.length < 2 || city.length < 2 || principalName.length < 2) {
-      return { ok: false, error: 'Please provide valid School Name, City, and Principal Name.' };
-    }
-
-    const uid = auth.currentUser.uid;
-    const schoolId = `SCH-${Date.now().toString(36).toUpperCase()}`;
-    const principalCode = `PRI-${String(Math.floor(100 + Math.random() * 899))}`;
-    const feeMap = { Starter: 7500, Standard: 12000, 'Campus Pro': 18500 };
-    const code = toSchoolCode(schoolName, city);
-
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'schools', schoolId), {
-        id: schoolId,
-        name: schoolName,
-        city,
-        code,
-        ownerUid: uid,
-        principalUid: uid,
-        principalCode,
-        principalName,
-        plan: input.plan,
-        studentCount: 0,
-        teacherCount: 0,
-        attendanceAvg: 0,
-        status: 'Active',
-        monthlyFee: feeMap[input.plan],
-        billingStatus: 'Paid',
-        joinedDate: todayIsoDate(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const fbUser = auth.currentUser;
+      setFirebaseUser(fbUser);
 
-      batch.set(doc(db, 'users', uid), {
-        uid,
-        id: principalCode,
-        name: principalName,
-        role: UserRole.PRINCIPAL,
-        schoolId,
-        principalUid: uid,
-        status: 'Active',
-        mustChangePassword: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (!fbUser.emailVerified) {
+        return { verified: false, error: 'Email is not verified yet. Please click the verification link in your Gmail inbox.' };
+      }
 
-      batch.set(doc(db, 'users', uid, 'private', 'info'), {
-        uid,
-        email: auth.currentUser.email || '',
-        phone,
-        schoolId,
-        updatedAt: serverTimestamp(),
-      });
+      if (isSuperAdminEmail(fbUser.email)) {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const snap = await getDoc(userRef);
+        if (!snap.exists()) {
+          const supCode = getSuperAdminCodeForEmail(fbUser.email);
+          const supEmail = fbUser.email || '';
+          const batch = writeBatch(db);
+          batch.set(userRef, {
+            uid: fbUser.uid,
+            id: supCode,
+            name: sanitizeString(fbUser.displayName || 'Platform Super Admin', BLUEPRINT_LIMITS.USER_NAME_MAX),
+            role: UserRole.SUPER_ADMIN,
+            schoolId: 'PLATFORM',
+            status: 'Active',
+            active: true,
+            mustChangePassword: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users', fbUser.uid, 'private', 'info'), {
+            uid: fbUser.uid,
+            email: supEmail,
+            phone: '',
+            schoolId: 'PLATFORM',
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'authLookup', supCode.toLowerCase()), {
+            userId: supCode,
+            authEmail: supEmail,
+            schoolId: 'PLATFORM',
+            role: UserRole.SUPER_ADMIN,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        }
+      }
 
-      await batch.commit();
-      await writeAuditLog('Registered School', `${schoolName} (${city})`, {
-        uid,
-        id: principalCode,
-        name: principalName,
-        schoolId,
-        principalUid: uid,
-      });
-
-      const newSchool: School = {
-        id: schoolId,
-        name: schoolName,
-        city,
-        code,
-        ownerUid: uid,
-        principalUid: uid,
-        principalId: principalCode,
-        principalName,
-        plan: input.plan,
-        studentCount: 0,
-        teacherCount: 0,
-        attendanceAvg: 0,
-        status: 'Active',
-        monthlyFee: feeMap[input.plan],
-        billingStatus: 'Paid',
-        joinedDate: todayIsoDate(),
-      };
-
-      const newUser: UserAccount = {
-        uid,
-        id: principalCode,
-        email: auth.currentUser.email || '',
-        password: 'Protected',
-        claimStatus: 'Claimed',
-        name: principalName,
-        role: UserRole.PRINCIPAL,
-        schoolId,
-        principalUid: uid,
-        phone,
-        mustChangePassword: false,
-        status: 'Active',
-        createdAt: todayIsoDate(),
-      };
-
-      return { ok: true, school: newSchool, user: newUser };
+      return { verified: true };
     } catch (err) {
-      return { ok: false, error: formatFirestoreErrorMessage(err) };
+      return { verified: false, error: formatAuthError(err) };
     }
   };
 
@@ -1907,12 +1904,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!auth.currentUser) return { ok: false, error: 'Not signed in.' };
     try {
       await updatePassword(auth.currentUser, newPassword);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', auth.currentUser.uid), {
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
         mustChangePassword: false,
         updatedAt: serverTimestamp(),
       });
-      await batch.commit();
+      await updateBiometricEncryptedPassword(auth.currentUser.uid, newPassword);
       await writeAuditLog('Updated Account Password', profileDoc?.id || auth.currentUser.uid);
       return { ok: true };
     } catch (err) {
@@ -1926,19 +1922,15 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     const ext = (file.name.split('.').pop() || 'png').replace(/[^a-zA-Z0-9]/g, '');
     const url = await uploadFileToStorage(`avatars/${auth.currentUser.uid}/avatar.${ext}`, file, 2 * 1024 * 1024);
-    await setDoc(
-      doc(db, 'users', auth.currentUser.uid),
-      {
-        avatarUrl: url,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+      avatarUrl: url,
+      updatedAt: serverTimestamp(),
+    });
     return url;
   };
 
   // ============================================================================
-  // ID & PASSWORD GENERATION HELPERS
+  // ID & STRONG TEMPORARY PASSWORD HELPERS
   // ============================================================================
 
   const generateNextId = (role: UserRole): string => {
@@ -1948,22 +1940,58 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .map((u) => parseInt(u.id.split('-')[1] || '0', 10))
       .filter((n) => !Number.isNaN(n));
     const nextNum = (nums.length > 0 ? Math.max(...nums) : 0) + 1;
-    return `${prefix}-${String(nextNum).padStart(3, '0')}`;
+    return `${prefix}-${String(nextNum).padStart(4, '0')}`;
   };
 
-  const generateRandomPassword = (role: UserRole): string => {
+  const generateStrongTempPassword = (): string => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnpqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '@#$%&';
+    const all = upper + lower + digits + symbols;
+    const pick = (pool: string) => pool[Math.floor(Math.random() * pool.length)];
+
+    const chars = [
+      pick(upper),
+      pick(lower),
+      pick(digits),
+      pick(symbols),
+      pick(upper),
+      pick(lower),
+      pick(digits),
+      pick(upper),
+      pick(lower),
+      pick(all),
+    ];
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  };
+
+  const resolveUniqueMemberCode = async (role: UserRole): Promise<string> => {
     const prefix = getRolePrefix(role);
-    const rand = Math.floor(1000 + Math.random() * 9000);
-    return `${prefix}-${rand}`;
+    let candidate = generateNextId(role);
+    let num = parseInt(candidate.split('-')[1] || '1', 10) || 1;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      candidate = `${prefix}-${String(num).padStart(4, '0')}`;
+      const existingLookup = await getDoc(doc(db, 'authLookup', candidate.toLowerCase()));
+      if (!existingLookup.exists()) {
+        return candidate;
+      }
+      num++;
+    }
+    return `${prefix}-${Math.floor(10000 + Math.random() * 89999)}`;
   };
 
   const previewNextCredentials = (role: UserRole) => ({
     id: generateNextId(role),
-    password: generateRandomPassword(role),
+    password: generateStrongTempPassword(),
   });
 
   // ============================================================================
-  // FIRESTORE CRUD MUTATIONS
+  // FIRESTORE TOP-DOWN PROVISIONING & CRUD MUTATIONS
   // ============================================================================
 
   const addAutoUser: SchoolContextValue['addAutoUser'] = async (input) => {
@@ -1971,50 +1999,90 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       throw new Error('Authentication required.');
     }
 
-    const memberCode = generateNextId(input.role);
-    const activationCode = generateRandomPassword(input.role);
-    const activationHash = await sha256Hex(`${memberCode}:${activationCode}`);
+    const memberCode = await resolveUniqueMemberCode(input.role);
+    const tempPassword = generateStrongTempPassword();
     const targetSchoolId = input.schoolId || profileDoc.schoolId;
     const school = schools.find((s) => s.id === targetSchoolId);
+    const cleanName = sanitizeString(input.name, BLUEPRINT_LIMITS.USER_NAME_MAX);
+    const cleanSubject = sanitizeString(input.subject, BLUEPRINT_LIMITS.SUBJECT_MAX);
+    const cleanClass = sanitizeString(input.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX);
+    const cleanSection = sanitizeString(input.sectionName, 32);
+    const cleanRoll = sanitizeString(input.rollNumber, BLUEPRINT_LIMITS.ROLL_MAX);
+    const cleanPhone = sanitizeString(input.phone || '', BLUEPRINT_LIMITS.PHONE_MAX);
+    const linkedList = input.linkedStudentIds?.length
+      ? input.linkedStudentIds.slice(0, 6)
+      : input.linkedStudentId
+        ? [input.linkedStudentId]
+        : [];
+    const primaryLinkedId = input.linkedStudentId || linkedList[0];
+
+    const syntheticEmail = buildSyntheticEmail(memberCode, school?.code || targetSchoolId);
+
+    // Create Firebase Auth account on isolated secondary app so admin session stays logged in
+    const provAuth = getProvisioningAuth();
+    let newUid = '';
+    try {
+      const cred = await createUserWithEmailAndPassword(provAuth, syntheticEmail, tempPassword);
+      await updateProfile(cred.user, { displayName: cleanName });
+      newUid = cred.user.uid;
+    } finally {
+      await signOut(provAuth).catch(() => {});
+    }
+
     const effectivePrincipalUid =
       input.role === UserRole.PRINCIPAL
-        ? school?.principalUid || auth.currentUser.uid
+        ? newUid
         : profileDoc.role === UserRole.PRINCIPAL
           ? auth.currentUser.uid
           : school?.principalUid || auth.currentUser.uid;
 
-    const cleanName = sanitizeString(input.name, BLUEPRINT_LIMITS.USER_NAME_MAX);
-    const cleanSubject = sanitizeString(input.subject, BLUEPRINT_LIMITS.SUBJECT_MAX);
-    const cleanClass = sanitizeString(input.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX);
-    const cleanRoll = sanitizeString(input.rollNumber, BLUEPRINT_LIMITS.ROLL_MAX);
-
     const batch = writeBatch(db);
 
-    const enrollmentPayload: Record<string, unknown> = {
-      memberCode,
+    const userPayload: Record<string, unknown> = {
+      uid: newUid,
+      id: memberCode,
+      name: cleanName,
+      role: input.role,
       schoolId: targetSchoolId,
       principalUid: effectivePrincipalUid,
-      role: input.role,
-      name: cleanName,
-      activationHash,
-      claimStatus: 'Unclaimed',
-      createdByUid: auth.currentUser.uid,
+      status: 'Active',
+      active: true,
+      mustChangePassword: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (cleanSubject) enrollmentPayload.subject = cleanSubject;
-    if (input.assignedClasses?.length) enrollmentPayload.assignedClasses = input.assignedClasses.slice(0, 15);
-    if (cleanClass) enrollmentPayload.className = cleanClass;
-    if (cleanRoll) enrollmentPayload.rollNumber = cleanRoll;
-    if (input.linkedStudentId) enrollmentPayload.linkedStudentId = input.linkedStudentId;
+    if (cleanSubject) userPayload.subject = cleanSubject;
+    if (input.assignedClasses?.length) userPayload.assignedClasses = input.assignedClasses.slice(0, 15);
+    if (cleanClass) userPayload.className = cleanClass;
+    if (cleanSection) userPayload.sectionName = cleanSection;
+    if (cleanRoll) userPayload.rollNumber = cleanRoll;
+    if (input.role === UserRole.STUDENT) userPayload.attendancePercent = 100;
+    if (primaryLinkedId) {
+      userPayload.linkedStudentId = primaryLinkedId;
+      userPayload.linkedStudentIds = linkedList;
+    }
 
-    batch.set(doc(db, 'enrollments', memberCode), enrollmentPayload);
-
+    batch.set(doc(db, 'users', newUid), userPayload);
+    batch.set(doc(db, 'users', newUid, 'private', 'info'), {
+      uid: newUid,
+      email: syntheticEmail,
+      phone: cleanPhone,
+      schoolId: targetSchoolId,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'authLookup', memberCode.toLowerCase()), {
+      userId: memberCode,
+      authEmail: syntheticEmail,
+      schoolId: targetSchoolId,
+      role: input.role,
+      active: true,
+      updatedAt: serverTimestamp(),
+    });
     batch.set(doc(db, 'schools', targetSchoolId, 'inviteSecrets', memberCode), {
       memberCode,
       schoolId: targetSchoolId,
       principalUid: effectivePrincipalUid,
-      activationCode,
+      activationCode: tempPassword,
       role: input.role,
       name: cleanName,
       updatedAt: serverTimestamp(),
@@ -2022,8 +2090,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (input.role === UserRole.PRINCIPAL && targetSchoolId) {
       batch.update(doc(db, 'schools', targetSchoolId), {
+        principalUid: newUid,
         principalCode: memberCode,
         principalName: cleanName,
+        status: 'Active',
         updatedAt: serverTimestamp(),
       });
     } else if (input.role === UserRole.TEACHER) {
@@ -2031,7 +2101,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         id: memberCode,
         schoolId: targetSchoolId,
         principalUid: effectivePrincipalUid,
-        teacherUid: '',
+        teacherUid: newUid,
         memberCode,
         name: cleanName,
         subject: cleanSubject || 'General',
@@ -2056,12 +2126,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         id: memberCode,
         schoolId: targetSchoolId,
         principalUid: effectivePrincipalUid,
-        studentUid: '',
+        studentUid: newUid,
         teacherUids: matchedTeacherUids,
         parentUids: [],
         memberCode,
         name: cleanName,
         className: cleanClass || 'Unassigned',
+        ...(cleanSection ? { sectionName: cleanSection } : {}),
         rollNumber: cleanRoll || memberCode,
         attendancePercent: 100,
         status: 'Active',
@@ -2074,16 +2145,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           updatedAt: serverTimestamp(),
         });
       }
-    } else if (input.role === UserRole.PARENT && input.linkedStudentId) {
+    } else if (input.role === UserRole.PARENT && primaryLinkedId) {
       batch.set(doc(db, 'parents', memberCode), {
         id: memberCode,
         schoolId: targetSchoolId,
         principalUid: effectivePrincipalUid,
-        parentUid: '',
+        parentUid: newUid,
         memberCode,
         name: cleanName,
-        linkedStudentId: input.linkedStudentId,
-        linkedStudentIds: [input.linkedStudentId],
+        linkedStudentId: primaryLinkedId,
+        linkedStudentIds: linkedList,
         status: 'Active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2091,28 +2162,123 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     await batch.commit();
-    await writeAuditLog(`Created ${input.role}`, `${memberCode} (${cleanName})`);
+    await writeAuditLog(`Provisioned ${input.role}`, `${memberCode} (${cleanName})`);
 
     return {
+      uid: newUid,
       id: memberCode,
-      password: activationCode,
+      email: syntheticEmail,
+      password: tempPassword,
       claimStatus: 'Unclaimed',
       name: cleanName,
       role: input.role,
       schoolId: targetSchoolId,
       principalUid: effectivePrincipalUid,
-      phone: input.phone || '',
+      phone: cleanPhone,
       subject: cleanSubject || undefined,
       assignedClasses: input.assignedClasses,
       className: cleanClass || undefined,
+      sectionName: cleanSection || undefined,
       rollNumber: cleanRoll || undefined,
       attendancePercent: input.role === UserRole.STUDENT ? 100 : undefined,
-      linkedStudentId: input.linkedStudentId,
-      linkedStudentIds: input.linkedStudentId ? [input.linkedStudentId] : undefined,
+      linkedStudentId: primaryLinkedId,
+      linkedStudentIds: linkedList.length ? linkedList : undefined,
       mustChangePassword: true,
       status: 'Active',
+      active: true,
       createdAt: todayIsoDate(),
     };
+  };
+
+  const toggleUserStatus = async (userId: string) => {
+    const target = users.find((u) => u.id === userId);
+    if (!target || target.role === UserRole.SUPER_ADMIN) return;
+    const nextStatus: 'Active' | 'Suspended' = target.status === 'Suspended' ? 'Active' : 'Suspended';
+    const nextActive = nextStatus === 'Active';
+
+    const batch = writeBatch(db);
+    if (target.uid) {
+      batch.update(doc(db, 'users', target.uid), {
+        status: nextStatus,
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const lkRef = doc(db, 'authLookup', target.id.toLowerCase());
+    const lkSnap = await getDoc(lkRef);
+    if (lkSnap.exists()) {
+      batch.update(lkRef, {
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (target.role === UserRole.TEACHER) {
+      batch.update(doc(db, 'teachers', target.id), { status: nextStatus, updatedAt: serverTimestamp() });
+    } else if (target.role === UserRole.STUDENT) {
+      batch.update(doc(db, 'students', target.id), { status: nextStatus, updatedAt: serverTimestamp() });
+    } else if (target.role === UserRole.PARENT) {
+      batch.update(doc(db, 'parents', target.id), { status: nextStatus, updatedAt: serverTimestamp() });
+    }
+
+    await batch.commit();
+    await writeAuditLog(`Set Account ${nextStatus}`, `${target.id} (${target.name})`);
+  };
+
+  const updateMemberDetails: SchoolContextValue['updateMemberDetails'] = async (userId, patch) => {
+    const target = users.find((u) => u.id === userId);
+    if (!target || target.role === UserRole.SUPER_ADMIN) return;
+
+    const batch = writeBatch(db);
+    const cleanName = patch.name !== undefined ? sanitizeString(patch.name, BLUEPRINT_LIMITS.USER_NAME_MAX) : undefined;
+    const cleanSubject = patch.subject !== undefined ? sanitizeString(patch.subject, BLUEPRINT_LIMITS.SUBJECT_MAX) : undefined;
+    const cleanClass = patch.className !== undefined ? sanitizeString(patch.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX) : undefined;
+    const cleanSection = patch.sectionName !== undefined ? sanitizeString(patch.sectionName, 32) : undefined;
+    const cleanRoll = patch.rollNumber !== undefined ? sanitizeString(patch.rollNumber, BLUEPRINT_LIMITS.ROLL_MAX) : undefined;
+    const linkedList = patch.linkedStudentIds?.slice(0, 6);
+
+    const userPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (cleanName) userPatch.name = cleanName;
+    if (cleanSubject !== undefined) userPatch.subject = cleanSubject;
+    if (patch.assignedClasses !== undefined) userPatch.assignedClasses = patch.assignedClasses.slice(0, 15);
+    if (cleanClass !== undefined) userPatch.className = cleanClass;
+    if (cleanSection !== undefined) userPatch.sectionName = cleanSection;
+    if (cleanRoll !== undefined) userPatch.rollNumber = cleanRoll;
+    if (linkedList && linkedList.length > 0) {
+      userPatch.linkedStudentIds = linkedList;
+      userPatch.linkedStudentId = linkedList[0];
+    }
+
+    if (target.uid) {
+      batch.update(doc(db, 'users', target.uid), userPatch);
+    }
+
+    if (target.role === UserRole.TEACHER) {
+      const tPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (cleanName) tPatch.name = cleanName;
+      if (cleanSubject !== undefined) tPatch.subject = cleanSubject;
+      if (patch.assignedClasses !== undefined) tPatch.assignedClasses = patch.assignedClasses.slice(0, 15);
+      batch.update(doc(db, 'teachers', target.id), tPatch);
+    } else if (target.role === UserRole.STUDENT) {
+      const sPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (cleanName) sPatch.name = cleanName;
+      if (cleanClass !== undefined) sPatch.className = cleanClass;
+      if (cleanSection !== undefined) sPatch.sectionName = cleanSection;
+      if (cleanRoll !== undefined) sPatch.rollNumber = cleanRoll;
+      batch.update(doc(db, 'students', target.id), sPatch);
+    } else if (target.role === UserRole.PARENT) {
+      const pPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (cleanName) pPatch.name = cleanName;
+      if (linkedList && linkedList.length > 0) {
+        pPatch.linkedStudentIds = linkedList;
+        pPatch.linkedStudentId = linkedList[0];
+      }
+      batch.update(doc(db, 'parents', target.id), pPatch);
+    }
+
+    await batch.commit();
+    await writeAuditLog('Updated Member Profile', `${target.id} (${cleanName || target.name})`);
   };
 
   const addSchool: SchoolContextValue['addSchool'] = async (input) => {
@@ -2170,55 +2336,43 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
     const nextStatus = target.status === 'Active' ? 'Suspended' : 'Active';
-    await setDoc(
-      doc(db, 'schools', schoolId),
-      { status: nextStatus, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    await updateDoc(doc(db, 'schools', schoolId), { status: nextStatus, updatedAt: serverTimestamp() });
     await writeAuditLog(`Set School ${nextStatus}`, `${target.name} (${schoolId})`);
   };
 
   const markSchoolBillingPaid = async (schoolId: string) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
-    await setDoc(
-      doc(db, 'schools', schoolId),
-      { billingStatus: 'Paid', updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    await updateDoc(doc(db, 'schools', schoolId), { billingStatus: 'Paid', updatedAt: serverTimestamp() });
     await writeAuditLog('Marked Billing Paid', `${target.name} (${schoolId})`);
   };
 
   const submitResetRequest = async (rawId: string, reason: string) => {
     if (!auth.currentUser) {
-      return { ok: false, error: 'Please sign in first to submit an institutional reset request.' };
+      return { ok: false, error: 'Please sign in first to submit a password reset request.' };
     }
     const cleanId = sanitizeId(rawId.toUpperCase());
     if (!BLUEPRINT_LIMITS.MEMBER_CODE_PATTERN.test(cleanId)) {
-      return { ok: false, error: 'Enter a valid User ID (e.g. STD-001, TCH-001, PRT-001, or PRI-001).' };
+      return { ok: false, error: 'Enter a valid User ID (e.g. STD-0001, TCH-0001, PRT-0001, or PRI-0001).' };
     }
     const targetRole = detectRoleFromId(cleanId);
     if (!targetRole || targetRole === UserRole.SUPER_ADMIN) {
-      return { ok: false, error: 'Super Admin accounts use Firebase Email recovery.' };
+      return { ok: false, error: 'Super Admin accounts use Email password reset.' };
     }
 
     try {
-      const enrSnap = await getDoc(doc(db, 'enrollments', cleanId));
+      const lookupSnap = await getDoc(doc(db, 'authLookup', cleanId.toLowerCase()));
       const matchedUser = users.find((u) => u.id === cleanId);
-      const targetSchoolId = enrSnap.exists()
-        ? String(enrSnap.data().schoolId)
+      const targetSchoolId = lookupSnap.exists()
+        ? String(lookupSnap.data().schoolId)
         : matchedUser?.schoolId || profileDoc?.schoolId;
 
       if (!targetSchoolId || targetSchoolId === 'PLATFORM') {
         return { ok: false, error: `User ID "${cleanId}" was not found.` };
       }
 
-      const targetName = enrSnap.exists()
-        ? String(enrSnap.data().name)
-        : matchedUser?.name || cleanId;
-      const targetPrincipalUid = enrSnap.exists()
-        ? String(enrSnap.data().principalUid || '')
-        : matchedUser?.principalUid || '';
+      const targetName = matchedUser?.name || cleanId;
+      const targetPrincipalUid = matchedUser?.principalUid || '';
 
       const authorityRole =
         targetRole === UserRole.PRINCIPAL ? UserRole.SUPER_ADMIN : UserRole.PRINCIPAL;
@@ -2248,73 +2402,45 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
-  const regenerateActivationCode = async (
-    memberCode: string,
-    targetRole: UserRole,
-    schoolId: string,
-    principalUid: string,
-    userName: string
-  ) => {
-    const newCode = generateRandomPassword(targetRole);
-    const newHash = await sha256Hex(`${memberCode}:${newCode}`);
-    const batch = writeBatch(db);
+  const resolveAdminPasswordLookup = async (userId: string): Promise<PasswordResetResult> => {
+    const user = users.find((u) => u.id === userId);
+    const activeSecret = inviteSecrets[userId]?.activationCode;
 
-    batch.set(
-      doc(db, 'enrollments', memberCode),
-      {
-        activationHash: newHash,
-        claimStatus: 'Unclaimed',
-        claimedByUid: '',
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    if (user?.mustChangePassword && activeSecret) {
+      return {
+        userId,
+        newPassword: activeSecret,
+        requiresBlazeAdminSdk: false,
+        message: `Initial temporary password is still active for ${userId} (user has not changed it yet).`,
+      };
+    }
 
-    batch.set(doc(db, 'schools', schoolId, 'inviteSecrets', memberCode), {
-      memberCode,
-      schoolId,
-      principalUid,
-      activationCode: newCode,
-      role: targetRole,
-      name: sanitizeString(userName, BLUEPRINT_LIMITS.USER_NAME_MAX),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-    return newCode;
+    return {
+      userId,
+      newPassword: '',
+      requiresBlazeAdminSdk: true,
+      message: `${userId} has already changed their personal password. Overwriting an existing Firebase Auth password requires the Blaze Cloud Function (adminResetUserPassword) with firebase-admin.`,
+    };
   };
 
-  const approvePasswordReset = async (requestId: string) => {
+  const approvePasswordReset = async (requestId: string): Promise<PasswordResetResult | null> => {
     const req = resetRequests.find((r) => r.id === requestId);
     if (!req || !req.schoolId) return null;
-    const newCode = await regenerateActivationCode(
-      req.userId,
-      req.targetRole,
-      req.schoolId,
-      req.principalUid || auth.currentUser?.uid || '',
-      req.userName
-    );
-    await setDoc(
-      doc(db, 'resetRequests', requestId),
-      { status: 'Completed', resolvedAt: serverTimestamp() },
-      { merge: true }
-    );
-    await writeAuditLog('Approved Campus Reset', `${req.userId} (${req.userName})`);
-    return { userId: req.userId, newPassword: newCode };
+    const result = await resolveAdminPasswordLookup(req.userId);
+    await updateDoc(doc(db, 'resetRequests', requestId), {
+      status: 'Completed',
+      resolvedAt: serverTimestamp(),
+    });
+    await writeAuditLog('Resolved Password Reset Ticket', `${req.userId} (${req.userName})`);
+    return result;
   };
 
-  const directResetUserPassword = async (userId: string) => {
+  const directResetUserPassword = async (userId: string): Promise<PasswordResetResult | null> => {
     const user = users.find((u) => u.id === userId);
     if (!user || user.role === UserRole.SUPER_ADMIN) return null;
-    const newCode = await regenerateActivationCode(
-      user.id,
-      user.role,
-      user.schoolId,
-      user.principalUid || auth.currentUser?.uid || '',
-      user.name
-    );
-    await writeAuditLog('Direct Campus Code Reset', `${user.id} (${user.name})`);
-    return { userId: user.id, newPassword: newCode };
+    const result = await resolveAdminPasswordLookup(userId);
+    await writeAuditLog('Checked Account Credentials', `${user.id} (${user.name})`);
+    return result;
   };
 
   const markClassAttendance: SchoolContextValue['markClassAttendance'] = async (
@@ -2330,22 +2456,36 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     records.forEach((r) => {
       const stu = studentDocs.find((s) => s.id === r.studentId);
       const entryId = sanitizeId(`ATT-${date}-${r.studentId}`);
-      batch.set(doc(db, 'attendance', entryId), {
-        id: entryId,
-        schoolId,
-        principalUid,
-        studentId: r.studentId,
-        studentUid: stu?.uid || '',
-        parentUids: stu?.parentUids || [],
-        studentName: sanitizeString(r.studentName, BLUEPRINT_LIMITS.USER_NAME_MAX),
-        className: sanitizeString(className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
-        date,
-        status: r.status,
-        markedBy: profileDoc.id,
-        markedByUid: auth.currentUser!.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const existingAtt = attendance.find((a) => a.id === entryId);
+      const ref = doc(db, 'attendance', entryId);
+
+      if (existingAtt) {
+        batch.update(ref, {
+          status: r.status,
+          markedBy: profileDoc.id,
+          markedByUid: auth.currentUser!.uid,
+          studentUid: stu?.uid || existingAtt.studentUid || '',
+          parentUids: stu?.parentUids || existingAtt.parentUids || [],
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(ref, {
+          id: entryId,
+          schoolId,
+          principalUid,
+          studentId: r.studentId,
+          studentUid: stu?.uid || '',
+          parentUids: stu?.parentUids || [],
+          studentName: sanitizeString(r.studentName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+          className: sanitizeString(className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+          date,
+          status: r.status,
+          markedBy: profileDoc.id,
+          markedByUid: auth.currentUser!.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
     const presentCount = records.filter((r) => r.status === 'Present' || r.status === 'Late').length;
@@ -2353,11 +2493,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const targetClass = classes.find((c) => c.name === className);
     if (targetClass) {
-      batch.set(
-        doc(db, 'classes', targetClass.id),
-        { attendanceToday: pct, updatedAt: serverTimestamp() },
-        { merge: true }
-      );
+      batch.update(doc(db, 'classes', targetClass.id), {
+        attendanceToday: pct,
+        updatedAt: serverTimestamp(),
+      });
     }
 
     await batch.commit();
@@ -2439,6 +2578,53 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   };
 
+  const addExam: SchoolContextValue['addExam'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const examId = `EXM-${Date.now()}`;
+    const exam: ExamItem = {
+      id: examId,
+      schoolId,
+      principalUid,
+      name: sanitizeString(input.name, 120),
+      className: sanitizeString(input.className, BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      subject: sanitizeString(input.subject, BLUEPRINT_LIMITS.SUBJECT_MAX),
+      examDate: input.examDate || todayIsoDate(),
+      totalMarks: Math.max(1, Math.min(1000, Number(input.totalMarks) || 100)),
+      status: 'Scheduled',
+      createdByUid: auth.currentUser.uid,
+    };
+
+    await setDoc(doc(db, 'exams', examId), {
+      ...exam,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncFeedBundle(schoolId, 'exams', [exam, ...exams]);
+  };
+
+  const toggleExamStatus = async (examId: string) => {
+    const target = exams.find((e) => e.id === examId);
+    if (!target) return;
+    const nextStatus: ExamItem['status'] = target.status === 'Scheduled' ? 'Completed' : 'Scheduled';
+    await updateDoc(doc(db, 'exams', examId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    const nextExams = exams.map((e) => (e.id === examId ? { ...e, status: nextStatus } : e));
+    await syncFeedBundle(target.schoolId, 'exams', nextExams);
+  };
+
+  const deleteExam = async (examId: string) => {
+    const target = exams.find((e) => e.id === examId);
+    if (!target) return;
+    await deleteDoc(doc(db, 'exams', examId));
+    const nextExams = exams.filter((e) => e.id !== examId);
+    await syncFeedBundle(target.schoolId, 'exams', nextExams);
+  };
+
   const upsertExamMark: SchoolContextValue['upsertExamMark'] = async (mark) => {
     if (!auth.currentUser || !profileDoc) return;
     const schoolId = profileDoc.schoolId;
@@ -2452,13 +2638,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         m.examName === mark.examName
     );
     const resId = existing?.id || sanitizeId(`MRK-${mark.studentId}-${mark.subject}-${Date.now()}`);
+    const ref = doc(db, 'results', resId);
 
-    await setDoc(
-      doc(db, 'results', resId),
-      {
+    if (existing) {
+      await updateDoc(ref, {
+        ...(mark.examId ? { examId: mark.examId } : {}),
+        obtained: Number(mark.obtained),
+        total: Number(mark.total),
+        grade: sanitizeString(mark.grade, 8),
+        remarks: sanitizeString(mark.remarks, BLUEPRINT_LIMITS.REMARKS_MAX),
+        gradedByUid: auth.currentUser.uid,
+        studentUid: stu?.uid || existing.studentUid || '',
+        parentUids: stu?.parentUids || existing.parentUids || [],
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
         id: resId,
         schoolId,
         principalUid,
+        ...(mark.examId ? { examId: mark.examId } : {}),
         examName: sanitizeString(mark.examName, 120),
         studentId: mark.studentId,
         studentUid: stu?.uid || '',
@@ -2471,11 +2670,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         grade: sanitizeString(mark.grade, 8),
         remarks: sanitizeString(mark.remarks, BLUEPRINT_LIMITS.REMARKS_MAX),
         gradedByUid: auth.currentUser.uid,
-        createdAt: existing ? serverTimestamp() : serverTimestamp(),
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    }
   };
 
   const payFeeChallan = async (feeId: string, method: PaymentRecord['method'] = 'Online') => {
@@ -2571,7 +2769,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     if (schoolId !== 'PLATFORM') {
-      await syncFeedBundle(schoolId, 'notices', [newNotice, ...notices]);
+      await syncFeedBundle(schoolId, 'notices', [newNotice, ...campusNotices]);
     }
   };
 
@@ -2585,7 +2783,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!auth.currentUser || !profileDoc || !text.trim()) return;
     const recipientUid = toUid || users.find((u) => u.id === toId)?.uid;
     if (!recipientUid) {
-      throw new Error('Recipient has not linked their verified ApnaSchool account yet.');
+      throw new Error('Recipient account UID is unavailable.');
     }
 
     const msgId = `MSG-${Date.now()}`;
@@ -2639,6 +2837,42 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await syncFeedBundle(schoolId, 'classes', [...classes, cls]);
   };
 
+  const addSubject: SchoolContextValue['addSubject'] = async (input) => {
+    if (!auth.currentUser || !profileDoc) return;
+    const schoolId = profileDoc.schoolId;
+    const principalUid = profileDoc.role === UserRole.PRINCIPAL ? auth.currentUser.uid : profileDoc.principalUid || '';
+    const teacher = users.find((u) => u.id === input.teacherId);
+    const subId = `SUB-${Date.now()}`;
+
+    const subj: SubjectItem = {
+      id: subId,
+      schoolId,
+      principalUid,
+      name: sanitizeString(input.name, BLUEPRINT_LIMITS.SUBJECT_MAX),
+      code: sanitizeString(input.code || input.name.slice(0, 4).toUpperCase(), 24),
+      className: sanitizeString(input.className || 'All Classes', BLUEPRINT_LIMITS.CLASS_NAME_MAX),
+      teacherId: input.teacherId || '',
+      teacherUid: teacher?.uid || '',
+      teacherName: teacher?.name || 'Unassigned',
+    };
+
+    await setDoc(doc(db, 'subjects', subId), {
+      ...subj,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncFeedBundle(schoolId, 'subjects', [...subjects, subj]);
+  };
+
+  const deleteSubject = async (subjectId: string) => {
+    const target = subjects.find((s) => s.id === subjectId);
+    if (!target) return;
+    await deleteDoc(doc(db, 'subjects', subjectId));
+    const next = subjects.filter((s) => s.id !== subjectId);
+    await syncFeedBundle(target.schoolId, 'subjects', next);
+  };
+
   const addTimetableSlot: SchoolContextValue['addTimetableSlot'] = async (input) => {
     if (!auth.currentUser || !profileDoc) return;
     const schoolId = profileDoc.schoolId;
@@ -2670,6 +2904,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await syncFeedBundle(schoolId, 'timetable', [...timetable, slot]);
   };
 
+  const deleteTimetableSlot = async (slotId: string) => {
+    const target = timetable.find((t) => t.id === slotId);
+    if (!target) return;
+    await deleteDoc(doc(db, 'timetable', slotId));
+    const next = timetable.filter((t) => t.id !== slotId);
+    const targetSchoolId = target.schoolId || profileDoc?.schoolId;
+    if (targetSchoolId) {
+      await syncFeedBundle(targetSchoolId, 'timetable', next);
+    }
+  };
+
   const updatePlatformSettings = async (settings: PlatformSettings) => {
     if (!auth.currentUser) return;
     await setDoc(doc(db, 'settings', 'global'), {
@@ -2682,8 +2927,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await writeAuditLog('Updated Platform Settings', settings.academicYear);
   };
 
-  const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
-  const needsOnboarding = Boolean(firebaseUser && firebaseUser.emailVerified && !profileDoc && !loadingData);
   const currentUser = useMemo<UserAccount | null>(() => {
     if (!profileDoc) return null;
     return {
@@ -2699,8 +2942,6 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         loadingData,
         firebaseUser,
         currentUser,
-        needsEmailVerification,
-        needsOnboarding,
         schools,
         users,
         classes,
@@ -2717,19 +2958,17 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         resetRequests,
         logs,
         platformSettings,
-        loginWithGoogle,
-        loginWithEmail,
-        registerWithEmail,
-        sendVerificationEmail,
-        refreshAuthUser,
+        loginWithUserId,
         sendPasswordReset,
-        claimMemberInvite,
-        registerNewSchoolAndPrincipal,
+        resendVerificationEmail,
+        refreshVerificationStatus,
         logout,
         changePassword,
         updateUserAvatar,
         previewNextCredentials,
         addAutoUser,
+        toggleUserStatus,
+        updateMemberDetails,
         addSchool,
         toggleSchoolStatus,
         markSchoolBillingPaid,
@@ -2739,13 +2978,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         markClassAttendance,
         addHomework,
         toggleHomeworkComplete,
+        addExam,
+        toggleExamStatus,
+        deleteExam,
         upsertExamMark,
         payFeeChallan,
         createFeeChallan,
         addNotice,
         sendMessage,
         addClassRoom,
+        addSubject,
+        deleteSubject,
         addTimetableSlot,
+        deleteTimetableSlot,
         updatePlatformSettings,
       }}
     >
