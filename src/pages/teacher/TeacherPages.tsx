@@ -856,6 +856,24 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
     );
   }
 
+  // TEACHER PAYROLL — own read-only salary slips
+  if (activePage === 'tc-payroll') {
+    const ownAttendance = teacherAttendance.filter((entry) => entry.teacherUid === currentUser?.uid);
+    const ownSalaries = salaries.filter((entry) => entry.teacherUid === currentUser?.uid).sort((a, b) => b.month.localeCompare(a.month));
+    return <div className="space-y-4">{errorBanner}
+      <div className={`${SURFACES.card} p-4`}><h2 className={TYPE.sectionTitle}>My Attendance</h2>
+        <div className="mt-3 space-y-2">{ownAttendance.length ? ownAttendance.slice().sort((a,b)=>b.date.localeCompare(a.date)).map((row) => <div key={row.id} className="flex justify-between gap-2 border-b border-slate-100 py-2 text-xs"><span>{row.date}</span><strong>{row.status}</strong></div>) : <p className="text-xs text-[#64748B]">No staff attendance records available.</p>}</div>
+      </div>
+      <div className={`${SURFACES.card} p-4`}><h2 className={TYPE.sectionTitle}>My Salary Slips</h2>
+        {ownSalaries.length ? ownSalaries.map((row) => <div key={row.id} className={`${SURFACES.subCard} mt-3 p-3`}>
+          <div className="flex items-center justify-between gap-2"><strong className="text-sm">{row.month}</strong><span className="text-xs">{row.status}</span></div>
+          <div className="mt-2 space-y-1 text-xs text-[#475569]"><div className="flex justify-between"><span>Basic salary</span><span>PKR {row.baseSalary.toLocaleString()}</span></div><div className="flex justify-between"><span>Allowances</span><span>PKR {row.allowances.toLocaleString()}</span></div><div className="flex justify-between"><span>Deductions</span><span>PKR {(row.deductions + row.absentDeduction + row.advances + row.otherDeductions).toLocaleString()}</span></div><div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-[#0F2A44]"><span>Net salary</span><span>PKR {row.netSalary.toLocaleString()}</span></div>{row.paidAt && <div>Paid on {row.paidAt}</div>}</div>
+          <button type="button" onClick={() => window.print()} className={`${BUTTON_VARIANTS.outlineCompact} mt-3`}>Print Salary Slip</button>
+        </div>) : <p className="mt-3 text-xs text-[#64748B]">No salary slips published yet.</p>}
+      </div>
+    </div>;
+  }
+
   // 6. MESSAGES & NOTICES
   if (activePage === 'tc-messages') {
     const activeThread = parentThreads.find((p) => p.toUid === selectedParentUid) || parentThreads[0];
