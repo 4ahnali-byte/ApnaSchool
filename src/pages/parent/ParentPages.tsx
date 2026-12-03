@@ -393,7 +393,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4">\n        {childSwitcher}
         <div className={`${SURFACES.card} p-4`}>
           <div className="flex items-center justify-between mb-3">
             <h2 className={TYPE.sectionTitle}>Child Attendance</h2>
@@ -552,7 +552,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4">\n        {childSwitcher}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
           <button
             type="button"
