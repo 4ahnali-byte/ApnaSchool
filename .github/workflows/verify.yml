@@ -1,4 +1,4 @@
-name: Verify ApnaSchool
+name: Verify ApnaSchool - Final implementation check
 
 on:
   workflow_dispatch:
