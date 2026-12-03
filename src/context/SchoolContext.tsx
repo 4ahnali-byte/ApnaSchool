@@ -1283,14 +1283,14 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'teacherAttendance'), where('teacherUid', '==', uid)),
+          query(collection(db, 'teacherAttendance'), where('teacherId', '==', profileDoc.id)),
           (snap) => setTeacherAttendance(snap.docs.map((d) => d.data() as TeacherAttendanceEntry)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'teacherAttendance')
         )
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'salaries'), where('teacherUid', '==', uid)),
+          query(collection(db, 'salaries'), where('teacherId', '==', profileDoc.id)),
           (snap) => setSalaries(snap.docs.map((d) => d.data() as TeacherSalary)),
           (err) => triggerBoundaryError(err, OperationType.LIST, 'salaries')
         )
@@ -2389,7 +2389,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const batch = writeBatch(db);
     const existing = await Promise.all(records.map((record) => getDoc(doc(db, 'teacherAttendance', sanitizeId(`TAT-${date}-${record.teacherId}`)))));
     records.forEach((record, index) => {
-      if (!record.teacherId || !record.teacherUid || !['Present', 'Absent', 'Late', 'Leave'].includes(record.status)) throw new Error('Invalid teacher attendance record.');
+      if (!record.teacherId || !['Present', 'Absent', 'Late', 'Leave'].includes(record.status)) throw new Error('Invalid teacher attendance record.');
       const id = sanitizeId(`TAT-${date}-${record.teacherId}`);
       const old = existing[index];
       batch.set(doc(db, 'teacherAttendance', id), {
@@ -2408,7 +2408,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const saveTeacherSalary: SchoolContextValue['saveTeacherSalary'] = async (input) => {
     if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can manage payroll.');
     const numeric = [input.baseSalary, input.allowances, input.deductions, input.absentDays, input.absentDeduction, input.advances, input.otherDeductions];
-    if (numeric.some((v) => !Number.isFinite(v) || v < 0) || !input.teacherId || !input.teacherUid || !/^\\d{4}-\\d{2}$/.test(input.month)) throw new Error('Enter valid salary details.');
+    if (numeric.some((v) => !Number.isFinite(v) || v < 0) || !input.teacherId || !/^\\d{4}-\\d{2}$/.test(input.month)) throw new Error('Enter valid salary details.');
     const netSalary = Math.max(0, input.baseSalary + input.allowances - input.deductions - input.absentDeduction - input.advances - input.otherDeductions);
     const id = sanitizeId(`SAL-${input.month}-${input.teacherId}`);
     const teacherName = sanitizeString(input.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX);
