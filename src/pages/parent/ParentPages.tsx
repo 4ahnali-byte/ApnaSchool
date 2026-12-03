@@ -239,6 +239,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         <StaggerCard index={0} className={`${SURFACES.card} p-4`}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -724,7 +725,8 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-3">
-        {errorBanner}{childSwitcher}
+        {childSwitcher}
+        {errorBanner}
         {childFees.length === 0 ? (
           <div className={`${SURFACES.card} p-6 text-center text-sm text-[#64748B]`}>
             No fee challans found{child?.name ? ` for ${child.name}` : ''}.
@@ -835,6 +837,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         {errorBanner}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
           <button
@@ -980,6 +983,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
   return (
     <div className="space-y-3.5">
+      {childSwitcher}
       {errorBanner}
       <div className={`${SURFACES.card} p-5 text-center`}>
         {currentUser?.avatarUrl ? (
