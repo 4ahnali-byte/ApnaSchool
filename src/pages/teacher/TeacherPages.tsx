@@ -66,6 +66,8 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
     classes,
     timetable,
     attendance,
+    teacherAttendance,
+    salaries,
     homework,
     marks,
     notices,
