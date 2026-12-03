@@ -191,7 +191,7 @@ service cloud.firestore {
           'memberCode', 'schoolId', 'principalUid', 'role', 'name',
           'activationHash', 'claimedHash', 'claimStatus', 'claimedByUid',
           'subject', 'assignedClasses', 'className', 'rollNumber',
-          'linkedStudentId', 'createdByUid', 'createdAt', 'updatedAt'
+          'linkedStudentId', 'linkedStudentIds', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         isStr(data.memberCode, 6, 32) &&
         data.memberCode.matches('^(PRI|TCH|STD|PRT)-[0-9]{3,6}$') &&
@@ -209,6 +209,7 @@ service cloud.firestore {
         isOptStr(data, 'className', 64) &&
         isOptStr(data, 'rollNumber', 32) &&
         isOptStr(data, 'linkedStudentId', 32) &&
+        isBoundedStrList(data, 'linkedStudentIds', 6) &&
         isValidId(data.createdByUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1108,7 +1109,7 @@ service cloud.firestore {
       );
       allow create: if isValidId(entryId) && isVerifiedUser() &&
         isPrincipalOf(incoming().schoolId) && isValidTeacherAttendance(incoming()) &&
-        incoming().id == entryId && incoming().markedByUid == request.auth.uid &&
+        incoming().id == entryId && incoming().principalUid == request.auth.uid && incoming().markedByUid == request.auth.uid &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(entryId) && isVerifiedUser() &&
         isPrincipalOf(existing().schoolId) && isValidTeacherAttendance(incoming()) &&
