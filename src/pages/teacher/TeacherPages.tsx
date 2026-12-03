@@ -860,8 +860,8 @@ export const TeacherPages: React.FC<TeacherPagesProps> = ({
 
   // TEACHER PAYROLL — own read-only salary slips
   if (activePage === 'tc-payroll') {
-    const ownAttendance = teacherAttendance.filter((entry) => entry.teacherUid === currentUser?.uid);
-    const ownSalaries = salaries.filter((entry) => entry.teacherUid === currentUser?.uid).sort((a, b) => b.month.localeCompare(a.month));
+    const ownAttendance = teacherAttendance.filter((entry) => entry.teacherId === currentUser?.id);
+    const ownSalaries = salaries.filter((entry) => entry.teacherId === currentUser?.id).sort((a, b) => b.month.localeCompare(a.month));
     return <div className="space-y-4">{errorBanner}
       <div className={`${SURFACES.card} p-4`}><h2 className={TYPE.sectionTitle}>My Attendance</h2>
         <div className="mt-3 space-y-2">{ownAttendance.length ? ownAttendance.slice().sort((a,b)=>b.date.localeCompare(a.date)).map((row) => <div key={row.id} className="flex justify-between gap-2 border-b border-slate-100 py-2 text-xs"><span>{row.date}</span><strong>{row.status}</strong></div>) : <p className="text-xs text-[#64748B]">No staff attendance records available.</p>}</div>
