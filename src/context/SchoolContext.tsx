@@ -2384,16 +2384,21 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const markTeacherAttendance: SchoolContextValue['markTeacherAttendance'] = async (date, records) => {
     if (!auth.currentUser || profileDoc?.role !== UserRole.PRINCIPAL) throw new Error('Only the school Principal can mark staff attendance.');
+    const principalUid = auth.currentUser.uid;
+    const schoolId = profileDoc.schoolId;
     const batch = writeBatch(db);
-    records.forEach((r) => {
-      if (!r.teacherId || !r.teacherUid || !['Present', 'Absent', 'Late', 'Leave'].includes(r.status)) throw new Error('Invalid teacher attendance record.');
-      const id = sanitizeId(`TAT-${date}-${r.teacherId}`);
+    const existing = await Promise.all(records.map((record) => getDoc(doc(db, 'teacherAttendance', sanitizeId(`TAT-${date}-${record.teacherId}`)))));
+    records.forEach((record, index) => {
+      if (!record.teacherId || !record.teacherUid || !['Present', 'Absent', 'Late', 'Leave'].includes(record.status)) throw new Error('Invalid teacher attendance record.');
+      const id = sanitizeId(`TAT-${date}-${record.teacherId}`);
+      const old = existing[index];
       batch.set(doc(db, 'teacherAttendance', id), {
-        id, schoolId: profileDoc.schoolId, principalUid: auth.currentUser!.uid,
-        teacherId: r.teacherId, teacherUid: r.teacherUid,
-        teacherName: sanitizeString(r.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX),
-        date, status: r.status, markedByUid: auth.currentUser!.uid,
-        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        id, schoolId, principalUid,
+        teacherId: record.teacherId, teacherUid: record.teacherUid,
+        teacherName: sanitizeString(record.teacherName, BLUEPRINT_LIMITS.USER_NAME_MAX),
+        date, status: record.status, markedByUid: principalUid,
+        createdAt: old.exists() ? old.data().createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
     });
     await batch.commit();
