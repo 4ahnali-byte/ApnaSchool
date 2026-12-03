@@ -88,6 +88,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const teachers = users.filter((u) => u.role === UserRole.TEACHER && u.schoolId === schoolId);
   const students = users.filter((u) => u.role === UserRole.STUDENT && u.schoolId === schoolId);
   const parents = users.filter((u) => u.role === UserRole.PARENT && u.schoolId === schoolId);
+  const parentStudentOptions = students.filter((student) => `${student.name} ${student.id} ${student.rollNumber || ''} ${student.className || ''}`.toLowerCase().includes(parentStudentSearch.toLowerCase()));
   const principalResets = resetRequests.filter((r) => r.authorityRole === UserRole.PRINCIPAL);
 
   // Compute real campus attendance average from logged attendance or active classes (0% if empty)
@@ -129,6 +130,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [prtPhone, setPrtPhone] = useState('');
   const [prtChildId, setPrtChildId] = useState('');
   const [prtChildIds, setPrtChildIds] = useState<string[]>([]);
+  const [parentStudentSearch, setParentStudentSearch] = useState('');
   const [parentEditIds, setParentEditIds] = useState<Record<string, string[]>>({});
   const [staffDate, setStaffDate] = useState(todayIsoDate());
   const [staffStatuses, setStaffStatuses] = useState<Record<string, 'Present' | 'Absent' | 'Late' | 'Leave'>>({});
@@ -217,6 +219,10 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       if (ttTeacherId) setTtTeacherId('');
     }
   }, [teachers, clsTeacherId, ttTeacherId]);
+
+  useEffect(() => {
+    setStaffStatuses({});
+  }, [staffDate]);
 
   // Clear stale action error when changing page
   useEffect(() => {
@@ -850,8 +856,9 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
               </div>
               <div>
                 <label className={TYPE.label}>Linked Children (select one or more)</label>
+                <input aria-label="Search students by name, roll number or class" value={parentStudentSearch} onChange={(e) => setParentStudentSearch(e.target.value)} placeholder="Search name, roll number or class" className={CONTROLS.input + ' mb-2'}/>
                 <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-300 p-2 space-y-1">
-                  {students.map((student) => (
+                  {parentStudentOptions.map((student) => (
                     <label key={student.id} className="flex items-center gap-2 min-h-9 px-1 text-xs text-[#0F2A44]">
                       <input type="checkbox" checked={prtChildIds.includes(student.id)}
                         onChange={(e) => setPrtChildIds((prev) => e.target.checked ? [...prev, student.id].slice(0, 6) : prev.filter((id) => id !== student.id))}
@@ -925,7 +932,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                     </div>
                     <details className="mt-2 rounded-lg border border-slate-200 p-2">
                       <summary onClick={() => beginParentEdit(p)} className="cursor-pointer text-xs font-semibold text-[#2563EB]">Manage linked children</summary>
-                      <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-2 py-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || [p.linkedStudentId].filter(Boolean) as string[]).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name} · {student.id} · {student.className}</label>)}</div>
+                      <div className="mt-2 space-y-1">{parentStudentOptions.map((student) => <label key={student.id} className="flex items-center gap-2 py-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || [p.linkedStudentId].filter(Boolean) as string[]).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name} · {student.id} · {student.className}</label>)}</div>
                       <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save Children</button>
                     </details>
                   </StaggerListItem>
