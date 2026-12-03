@@ -421,6 +421,21 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       }
     };
 
+    const beginParentEdit = (parent: (typeof parents)[number]) => {
+      setParentEditIds((prev) => ({
+        ...prev,
+        [parent.id]: prev[parent.id] || parent.linkedStudentIds || (parent.linkedStudentId ? [parent.linkedStudentId] : []),
+      }));
+    };
+    const saveParentLinks = async (parentId: string) => {
+      setBusy(true); setActionError('');
+      try {
+        await updateParentChildren(parentId, parentEditIds[parentId] || []);
+        setPopup({ open: true, title: 'Parent Links Updated', message: 'Linked children have been updated.' });
+      } catch (err) { setActionError(formatFirestoreErrorMessage(err)); }
+      finally { setBusy(false); }
+    };
+
     return (
       <div className={isMobileView ? 'space-y-4' : 'space-y-6'}>
         {errorBanner}
@@ -908,6 +923,11 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                       </span>
                       <span className="font-mono text-[#64748B] tabular-nums">{p.phone || '-'}</span>
                     </div>
+                    <details className="mt-2 rounded-lg border border-slate-200 p-2">
+                      <summary onClick={() => beginParentEdit(p)} className="cursor-pointer text-xs font-semibold text-[#2563EB]">Manage linked children</summary>
+                      <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-2 py-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || [p.linkedStudentId].filter(Boolean) as string[]).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name} · {student.id} · {student.className}</label>)}</div>
+                      <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save Children</button>
+                    </details>
                   </StaggerListItem>
                 );
               })}
@@ -937,6 +957,11 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                         <td className="py-3 px-4 text-[#64748B] font-mono text-xs tabular-nums">{p.phone || '-'}</td>
                         <td className="py-3 pl-4 font-mono text-[#0F2A44]">
                           {formatMemberAccess(p.claimStatus, p.password)}
+                          <details className="mt-1">
+                            <summary onClick={() => beginParentEdit(p)} className="cursor-pointer text-xs font-semibold text-[#2563EB]">Edit children</summary>
+                            <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name}</label>)}</div>
+                            <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save</button>
+                          </details>
                         </td>
                       </tr>
                     );
