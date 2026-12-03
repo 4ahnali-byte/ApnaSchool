@@ -427,21 +427,6 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       }
     };
 
-    const beginParentEdit = (parent: (typeof parents)[number]) => {
-      setParentEditIds((prev) => ({
-        ...prev,
-        [parent.id]: prev[parent.id] || parent.linkedStudentIds || (parent.linkedStudentId ? [parent.linkedStudentId] : []),
-      }));
-    };
-    const saveParentLinks = async (parentId: string) => {
-      setBusy(true); setActionError('');
-      try {
-        await updateParentChildren(parentId, parentEditIds[parentId] || []);
-        setPopup({ open: true, title: 'Parent Links Updated', message: 'Linked children have been updated.' });
-      } catch (err) { setActionError(formatFirestoreErrorMessage(err)); }
-      finally { setBusy(false); }
-    };
-
     return (
       <div className={isMobileView ? 'space-y-4' : 'space-y-6'}>
         {errorBanner}
@@ -825,6 +810,21 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       } finally {
         setBusy(false);
       }
+    };
+
+    const beginParentEdit = (parent: (typeof parents)[number]) => {
+      setParentEditIds((prev) => ({
+        ...prev,
+        [parent.id]: prev[parent.id] || parent.linkedStudentIds || (parent.linkedStudentId ? [parent.linkedStudentId] : []),
+      }));
+    };
+    const saveParentLinks = async (parentId: string) => {
+      setBusy(true); setActionError('');
+      try {
+        await updateParentChildren(parentId, parentEditIds[parentId] || []);
+        setPopup({ open: true, title: 'Parent Links Updated', message: 'Linked children have been updated.' });
+      } catch (err) { setActionError(formatFirestoreErrorMessage(err)); }
+      finally { setBusy(false); }
     };
 
     return (
