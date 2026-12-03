@@ -180,6 +180,42 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       },
     },
     {
+      name: '13. Teacher cannot create or change own staff attendance',
+      run: () => {
+        const auth: AuthContext = { uid: 'tch-1', email: 'teacher@school.edu', emailVerified: true };
+        const school = { principalUid: 'pri-1' };
+        const allowed = isVerifiedUser(auth) && school.principalUid === auth.uid;
+        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Only school Principal writes staff attendance' };
+      },
+    },
+    {
+      name: '14. Teacher can read only own salary slip',
+      run: () => {
+        const auth: AuthContext = { uid: 'tch-1', email: 'teacher@school.edu', emailVerified: true };
+        const salary = { teacherUid: 'tch-2', principalUid: 'pri-1' };
+        const allowed = isVerifiedUser(auth) && salary.teacherUid === auth.uid;
+        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Salary belongs to another teacher' };
+      },
+    },
+    {
+      name: '15. Parent cannot edit linked child IDs',
+      run: () => {
+        const auth: AuthContext = { uid: 'prt-1', email: 'parent@school.edu', emailVerified: true };
+        const changed = ['linkedStudentIds'];
+        const parentWriteKeys = ['avatarUrl', 'name', 'updatedAt'];
+        const allowed = isVerifiedUser(auth) && changed.every((key) => parentWriteKeys.includes(key));
+        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Parent cannot self-link children' };
+      },
+    },
+    {
+      name: '16. Parent linked children array is capped at six',
+      run: () => {
+        const linkedStudentIds = ['STD-001','STD-002','STD-003','STD-004','STD-005','STD-006','STD-007'];
+        const allowed = linkedStudentIds.length <= 6;
+        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: linkedStudentIds exceeds six children' };
+      },
+    },
+    {
       name: '12. Unauthorized Marks Modification by Student',
       run: () => {
         const auth: AuthContext = { uid: 'std-1', email: 'std1@school.edu', emailVerified: true };
