@@ -18,7 +18,6 @@ import {
   Award,
   CalendarCheck,
   Wallet,
-  ClipboardList,
   Calendar,
   MessageSquare,
   User,
