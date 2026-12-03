@@ -724,6 +724,7 @@ const ApnaSchoolRouter: React.FC = () => {
     const allPages: MobileTabItem[] = [
       ...tabs.slice(0, 4),
       { id: 'tc-timetable', label: 'Timetable', icon: Calendar, section: 'Schedule & Comms' },
+      { id: 'tc-payroll', label: 'My Payroll', icon: Wallet, section: 'Account' },
       { id: 'tc-messages', label: 'Messages & Notices', icon: MessageSquare, section: 'Schedule & Comms' },
       tabs[4],
     ];
