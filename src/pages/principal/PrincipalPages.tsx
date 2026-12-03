@@ -140,6 +140,8 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [salaryAdvances, setSalaryAdvances] = useState(0);
   const [salaryOther, setSalaryOther] = useState(0);
   const [salaryAbsentRate, setSalaryAbsentRate] = useState(0);
+  const [homeworkClassFilter, setHomeworkClassFilter] = useState('All');
+  const [homeworkTeacherFilter, setHomeworkTeacherFilter] = useState('All');
   const [createdPrt, setCreatedPrt] = useState<{ id: string; password: string; name: string } | null>(null);
 
   // Classes & Timetable state
@@ -1414,7 +1416,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   if (activePage === 'pr-payroll') {
     const teacher = teachers.find((item) => item.id === salaryTeacherId) || teachers[0];
     const absentDays = teacher ? teacherAttendance.filter((entry) => entry.teacherId === teacher.id && entry.date.startsWith(salaryMonth) && entry.status === 'Absent').length : 0;
-    const absentDeduction = Math.round((salaryBase / 30) * absentDays);
+    const absentDeduction = Math.round((salaryAbsentRate || salaryBase / 30) * absentDays);
     const net = Math.max(0, salaryBase + salaryAllowances - salaryDeductions - absentDeduction - salaryAdvances - salaryOther);
     const saveSalary = async (e: React.FormEvent) => {
       e.preventDefault(); if (!teacher) return;
@@ -1431,7 +1433,8 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
           <div><label className={TYPE.label}>Teacher</label><select value={teacher?.id || ''} onChange={(e) => setSalaryTeacherId(e.target.value)} className={CONTROLS.select}>{teachers.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></div>
           <div><label className={TYPE.label}>Month</label><input type="month" value={salaryMonth} onChange={(e) => setSalaryMonth(e.target.value)} className={CONTROLS.input}/></div>
           {[[salaryBase,setSalaryBase,'Base Salary'],[salaryAllowances,setSalaryAllowances,'Allowances'],[salaryDeductions,setSalaryDeductions,'Deductions'],[salaryAdvances,setSalaryAdvances,'Advances'],[salaryOther,setSalaryOther,'Other Deductions']].map(([value,setter,label]) => <div key={String(label)}><label className={TYPE.label}>{String(label)} (PKR)</label><input type="number" min="0" value={Number(value)} onChange={(e) => (setter as (v:number)=>void)(Number(e.target.value))} className={CONTROLS.input}/></div>)}
-          <div className={`${SURFACES.subCard} p-3 text-xs`}><div>Absent days: <strong>{absentDays}</strong></div><div>Absent deduction: <strong>PKR {absentDeduction.toLocaleString()}</strong></div><div className="mt-2 text-lg font-bold text-[#0F2A44]">Net: PKR {net.toLocaleString()}</div></div>
+          <div><label className={TYPE.label}>Absent deduction per day (PKR, 0 = auto)</label><input type="number" min="0" value={salaryAbsentRate} onChange={(e) => setSalaryAbsentRate(Number(e.target.value))} className={CONTROLS.input}/></div>
+          <div className={SURFACES.subCard + ' p-3 text-xs'}><div>Absent days: <strong>{absentDays}</strong></div><div>Absent deduction: <strong>PKR {absentDeduction.toLocaleString()}</strong></div><div className="mt-2 text-lg font-bold text-[#0F2A44]">Net: PKR {net.toLocaleString()}</div></div>
           <PressButton type="submit" disabled={busy || !teacher} className={BUTTON_VARIANTS.primary}>Save Salary</PressButton>
         </form>
       </div>
@@ -1443,10 +1446,15 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
 
   // SCHOOL HOMEWORK — read-only overview
   if (activePage === 'pr-homework') {
-    const [filterClass, setFilterClass] = [undefined, undefined] as never;
-    const [filterTeacher, setFilterTeacher] = [undefined, undefined] as never;
-    return <div className={`${SURFACES.card} ${cardPad}`}><h2 className={TYPE.sectionTitle}>School Homework</h2><p className={TYPE.helper}>All homework assigned across your school</p>
-      <div className="mt-4 space-y-2">{homework.filter((item) => item.schoolId === schoolId).map((item) => <div key={item.id} className={`${SURFACES.subCard} p-3`}><div className="flex justify-between gap-2"><strong className="text-sm text-[#0F2A44]">{item.title}</strong><span className="text-xs text-[#64748B]">{item.dueDate}</span></div><div className="text-xs text-[#64748B] mt-1">{item.className} · {item.subject} · {item.assignedBy}</div><p className="text-xs text-[#475569] mt-2">{item.description}</p></div>)}</div>
+    const schoolHomework = homework.filter((item) => item.schoolId === schoolId &&
+      (homeworkClassFilter === 'All' || item.className === homeworkClassFilter) &&
+      (homeworkTeacherFilter === 'All' || item.assignedBy === homeworkTeacherFilter));
+    return <div className={SURFACES.card + ' ' + cardPad}><h2 className={TYPE.sectionTitle}>School Homework</h2><p className={TYPE.helper}>Read-only overview of all homework assigned across your school</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div><label className={TYPE.label}>Filter by class</label><select value={homeworkClassFilter} onChange={(e) => setHomeworkClassFilter(e.target.value)} className={CONTROLS.select}><option>All</option>{classes.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></div>
+        <div><label className={TYPE.label}>Filter by teacher</label><select value={homeworkTeacherFilter} onChange={(e) => setHomeworkTeacherFilter(e.target.value)} className={CONTROLS.select}><option>All</option>{teachers.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></div>
+      </div>
+      <div className="mt-4 space-y-2">{schoolHomework.length ? schoolHomework.map((item) => <div key={item.id} className={SURFACES.subCard + ' p-3'}><div className="flex justify-between gap-2"><strong className="text-sm text-[#0F2A44]">{item.title}</strong><span className="text-xs text-[#64748B]">{item.dueDate}</span></div><div className="text-xs text-[#64748B] mt-1">{item.className} · {item.subject} · {item.assignedBy}</div><p className="text-xs text-[#475569] mt-2">{item.description}</p></div>) : <p className="py-8 text-center text-xs text-[#64748B]">No homework matches these filters.</p>}</div>
     </div>;
   }
 
