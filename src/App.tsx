@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   MailCheck,
   RefreshCw,
+  Smartphone,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ApnaSchoolLogo } from './components/ApnaSchoolLogo';
@@ -51,6 +52,7 @@ import { LandingPage } from './pages/common/LandingPage';
 import { LoginPage } from './pages/common/LoginPage';
 import { ForgotPasswordPage } from './pages/common/ForgotPasswordPage';
 import { SuperAdminPages } from './pages/superadmin/SuperAdminPages';
+import { ApkDownloadPage } from './pages/common/ApkDownloadPage';
 import { PrincipalPages } from './pages/principal/PrincipalPages';
 import { TeacherPages } from './pages/teacher/TeacherPages';
 import { StudentPages } from './pages/student/StudentPages';
@@ -534,6 +536,7 @@ const ApnaSchoolRouter: React.FC = () => {
       { id: 'sa-resets', label: 'Password Resets', icon: KeyRound, badge: pendingSaResets, section: 'System & Security' },
       { id: 'sa-announcements', label: 'Announcements', icon: Megaphone, section: 'System & Security' },
       { id: 'sa-logs', label: 'Audit Logs', icon: ScrollText, section: 'System & Security' },
+      { id: 'sa-apk', label: 'App Distribution', icon: Smartphone, section: 'System & Security' },
       { id: 'sa-settings', label: 'Settings', icon: Settings, section: 'System & Security' },
     ];
 
@@ -914,6 +917,14 @@ const ApnaSchoolRouter: React.FC = () => {
 };
 
 export default function App() {
+  if (window.location.pathname === '/download') {
+    return (
+      <ErrorBoundary>
+        <ApkDownloadPage />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">

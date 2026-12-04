@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  clearAllUserCaches,
+  type CacheScope,
+  type SyncStatus,
+} from '../lib/localFirstStorage';
+import {
   User as FirebaseUser,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -1897,7 +1902,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const logout = async () => {
+    const uid = auth.currentUser?.uid;
     await signOut(auth);
+    if (uid) {
+      await clearAllUserCaches(uid).catch(() => {});
+    }
   };
 
   const changePassword = async (_userId: string, newPassword: string) => {
