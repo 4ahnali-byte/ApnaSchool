@@ -14,7 +14,7 @@
   ],
   "firestore": [
     {
-      "database": "apna-school-910a2",
+      "database": "ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea",
       "rules": "firestore.rules",
       "indexes": "firestore.indexes.json"
     }

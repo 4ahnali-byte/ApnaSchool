@@ -28,6 +28,10 @@ export function isSignedIn(auth: AuthContext | null): boolean {
   return Boolean(auth && auth.uid);
 }
 
+export function isVerifiedUser(auth: AuthContext | null): boolean {
+  return Boolean(auth && auth.uid && auth.emailVerified === true);
+}
+
 export function isSuperAdmin(auth: AuthContext | null): boolean {
   return Boolean(auth && auth.uid && auth.superAdmin === true);
 }

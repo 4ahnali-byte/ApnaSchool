@@ -100,7 +100,6 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const teachers = users.filter((u) => u.role === UserRole.TEACHER && u.schoolId === schoolId);
   const students = users.filter((u) => u.role === UserRole.STUDENT && u.schoolId === schoolId);
   const parents = users.filter((u) => u.role === UserRole.PARENT && u.schoolId === schoolId);
-  const parentStudentOptions = students.filter((student) => `${student.name} ${student.id} ${student.rollNumber || ''} ${student.className || ''}`.toLowerCase().includes(parentStudentSearch.toLowerCase()));
   const principalResets = resetRequests.filter((r) => r.authorityRole === UserRole.PRINCIPAL);
 
   // Compute real campus attendance average from logged attendance or active classes (0% if empty)
@@ -143,6 +142,11 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [prtChildId, setPrtChildId] = useState('');
   const [prtChildIds, setPrtChildIds] = useState<string[]>([]);
   const [parentStudentSearch, setParentStudentSearch] = useState('');
+  const parentStudentOptions = students.filter((student) =>
+    `${student.name} ${student.id} ${student.rollNumber || ''} ${student.className || ''}`
+      .toLowerCase()
+      .includes(parentStudentSearch.toLowerCase())
+  );
   const [parentEditIds, setParentEditIds] = useState<Record<string, string[]>>({});
   const [staffDate, setStaffDate] = useState(todayIsoDate());
   const [staffStatuses, setStaffStatuses] = useState<Record<string, 'Present' | 'Absent' | 'Late' | 'Leave'>>({});
@@ -1089,14 +1093,12 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       setActionError('');
       setBusy(true);
       try {
-        const linkedIds = Array.from(new Set([prtChildId, ...prtExtraChildIds].filter(Boolean)));
+        const linkedIds = Array.from(new Set([...prtChildIds, prtChildId, ...prtExtraChildIds].filter(Boolean))).slice(0, 6);
         const created = await addAutoUser({
           role: UserRole.PARENT,
           name: prtName,
           phone: prtPhone,
-          linkedStudentId: prtChildIds[0] || prtChildId,
-          linkedStudentIds: prtChildIds.length ? prtChildIds : [prtChildId],
-          linkedStudentId: prtChildId,
+          linkedStudentId: linkedIds[0] || prtChildId,
           linkedStudentIds: linkedIds,
         });
         setCreatedPrt({ id: created.id, password: created.password, name: created.name });
@@ -1382,6 +1384,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                     <th scope="col" className="py-3 px-4">Parent Name</th>
                     <th scope="col" className="py-3 px-4">Linked Student(s)</th>
                     <th scope="col" className="py-3 px-4">Password</th>
+                    <th scope="col" className="py-3 px-4">Phone</th>
                     <th scope="col" className="py-3 px-4">Status</th>
                     <th scope="col" className="py-3 pl-4 text-right">Actions</th>
                   </tr>
@@ -1408,19 +1411,18 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                       <tr key={p.id}>
                         <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{p.id}</td>
                         <td className="py-3 px-4 font-semibold text-[#0F2A44]">{p.name}</td>
-                        <td className="py-3 px-4 text-[#475569]">{linkedText}</td>
-                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">
-                          {formatMemberAccess(p.mustChangePassword, p.password, p.claimStatus)}
-                        </td>
-                        <td className="py-3 px-4 text-[#64748B] font-mono text-xs tabular-nums">{p.phone || '-'}</td>
-                        <td className="py-3 pl-4 font-mono text-[#0F2A44]">
-                          {formatMemberAccess(p.claimStatus, p.password)}
+                        <td className="py-3 px-4 text-[#475569]">
+                          <div>{linkedText}</div>
                           <details className="mt-1">
                             <summary onClick={() => beginParentEdit(p)} className="cursor-pointer text-xs font-semibold text-[#2563EB]">Edit children</summary>
                             <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name}</label>)}</div>
                             <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save</button>
                           </details>
                         </td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">
+                          {formatMemberAccess(p.mustChangePassword, p.password, p.claimStatus)}
+                        </td>
+                        <td className="py-3 px-4 text-[#64748B] font-mono text-xs tabular-nums">{p.phone || '-'}</td>
                         <td className="py-3 px-4">
                           <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
                             <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />

@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -264,6 +265,16 @@ export async function uploadFileToStorage(
     contentType: file.type || 'application/octet-stream',
   });
   return getDownloadURL(snapshot.ref);
+}
+
+export async function getUserProfile(uid: string): Promise<Record<string, unknown> | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
 }
 
 let connectionStatus: 'checking' | 'connected' | 'offline' | 'error' = 'checking';
