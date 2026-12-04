@@ -7,7 +7,7 @@ ApnaSchool runs 100% on **Firebase** (**Firebase Authentication**, **Cloud Fires
 ## 1. Provisioned Firebase Project
 
 - **Project ID**: `effective-quanta-r91ww`
-- **Firestore Database ID**: `ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea`
+- **Firestore Database ID**: `apna-school-910a2`
 - **Auth Domain**: `effective-quanta-r91ww.firebaseapp.com`
 - **Storage Bucket**: `effective-quanta-r91ww.firebasestorage.app`
 - **Super Admin Bootstrap Emails** are maintained server-side in `functions/index.js`; they are not configured through a Vite environment variable.
@@ -58,7 +58,7 @@ export const adminResetUserPassword = onCall(async (request) => {
     newPassword: string;
   };
 
-  const db = admin.firestore('ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea');
+  const db = admin.firestore('apna-school-910a2');
   const callerSnap = await db.doc(`users/${request.auth.uid}`).get();
   const caller = callerSnap.data();
 
