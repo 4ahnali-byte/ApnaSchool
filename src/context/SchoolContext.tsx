@@ -31,7 +31,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getFunctions, httpsCallable } from 'firebase/functions';
 import {
   OperationType,
   auth,
@@ -119,12 +118,6 @@ export function getRolePrefix(role: UserRole): string {
     case UserRole.PARENT:
       return 'PRT';
   }
-}
-
-async function syncSuperAdminClaim(user: FirebaseUser): Promise<void> {
-  const syncClaim = httpsCallable(getFunctions(undefined, 'us-central1'), 'syncSuperAdminClaim');
-  await syncClaim();
-  await user.getIdToken(true);
 }
 
 function formatTs(val: unknown): string {
@@ -530,17 +523,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const userRef = doc(db, 'users', fbUser.uid);
         const isBootstrapSuperAdmin =
           fbUser.emailVerified && isSuperAdminEmail(fbUser.email);
-        if (isBootstrapSuperAdmin) {
-          await syncSuperAdminClaim(fbUser);
-        }
+        // Super Admin authorization is read from the Firestore profile; callable claims sync is optional.
         const snap = await getUserProfile(fbUser.uid);
-        if (
-          snap?.exists() &&
-          snap.data().role === UserRole.SUPER_ADMIN &&
-          !isBootstrapSuperAdmin
-        ) {
-          await syncSuperAdminClaim(fbUser);
-        }
 
         if (
           !snap &&
@@ -620,7 +604,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (err) => {
             setAuthReady(true);
             setLoadingData(false);
-            triggerBoundaryError(err, OperationType.GET, `users/${fbUser.uid}`);
+            console.warn('[ApnaSchool] User profile listener failed; keeping the session alive.', { uid: fbUser.uid, code: err.code, message: err.message });
+            setProfileDoc(null);
           }
         );
 
@@ -638,7 +623,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch (err) {
         setAuthReady(true);
         setLoadingData(false);
-        triggerBoundaryError(err, OperationType.GET, `users/${fbUser.uid}`);
+        console.warn('[ApnaSchool] Unable to load user profile; login will remain available for retry.', err);
+        setProfileDoc(null);
       }
     });
 
@@ -2035,10 +2021,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (isSuperAdminEmail(fbUser.email)) {
-        await syncSuperAdminClaim(fbUser);
         const userRef = doc(db, 'users', fbUser.uid);
-        const snap = await getDoc(userRef);
-        if (!snap.exists()) {
+        const snap = await getUserProfile(fbUser.uid);
+        if (!snap) {
           const supCode = getSuperAdminCodeForEmail(fbUser.email);
           const supEmail = fbUser.email || '';
           const batch = writeBatch(db);
