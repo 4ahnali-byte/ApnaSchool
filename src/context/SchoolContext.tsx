@@ -42,6 +42,7 @@ import {
   getProvisioningAuth,
   getSuperAdminCodeForEmail,
   handleFirestoreError,
+  getUserProfile,
   isSuperAdminEmail,
   sha256Hex,
   uploadFileToStorage,
@@ -532,9 +533,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (isBootstrapSuperAdmin) {
           await syncSuperAdminClaim(fbUser);
         }
-        const snap = await getDoc(userRef);
+        const snap = await getUserProfile(fbUser.uid);
         if (
-          snap.exists() &&
+          snap?.exists() &&
           snap.data().role === UserRole.SUPER_ADMIN &&
           !isBootstrapSuperAdmin
         ) {
@@ -542,7 +543,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
 
         if (
-          !snap.exists() &&
+          !snap &&
           fbUser.emailVerified &&
           isSuperAdminEmail(fbUser.email)
         ) {
