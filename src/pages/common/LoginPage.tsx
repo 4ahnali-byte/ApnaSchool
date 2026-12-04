@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Check, Eye, EyeOff, Fingerprint, HelpCircle, PhoneCall, X } from 'lucide-react';
+import { ArrowLeft, Check, Download, Eye, EyeOff, Fingerprint, HelpCircle, PhoneCall, X } from 'lucide-react';
 import { ApnaSchoolLogo } from '../../components/ApnaSchoolLogo';
 import { EASE_SMOOTH } from '../../components/MotionPrimitives';
 import { useSchool } from '../../context/SchoolContext';
@@ -81,7 +81,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   return (
     <div className="min-h-screen bg-white sm:bg-[#F6F8FB] flex flex-col items-center justify-center sm:p-6">
       <div className="relative w-full sm:max-w-[420px] min-h-screen sm:min-h-0 bg-white sm:rounded-[28px] sm:border sm:border-[#0F2A44]/[0.06] sm:shadow-[0_18px_48px_-16px_rgba(15,42,68,0.12)] px-6 sm:px-8 pt-6 pb-8 flex flex-col justify-between sm:justify-center overflow-hidden">
-        {/* Subtle top navigation back to Landing */}
+        {/* Subtle top navigation back to Landing & App Download */}
         <div className="flex items-center justify-between mb-2">
           <button
             type="button"
@@ -90,6 +90,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
           >
             <ArrowLeft className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('download')}
+            className="min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Get App</span>
           </button>
         </div>
 
@@ -325,6 +334,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               Contact Principal
             </button>
           </motion.div>
+
+          <p className="mt-4 text-center text-xs text-[#64748B]">
+            Built by <span className="font-semibold text-[#0F2A44]">Ranjha Farhan</span>
+          </p>
         </div>
 
         <div className="h-2 sm:hidden" aria-hidden="true" />

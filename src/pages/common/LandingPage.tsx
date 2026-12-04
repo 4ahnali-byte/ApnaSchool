@@ -39,7 +39,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </button>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('download')}
+              className={`${BUTTON_VARIANTS.outlineCompact} hidden sm:inline-flex`}
+            >
+              <Smartphone className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+              <span>Download App</span>
+            </button>
             <PressButton
               type="button"
               onClick={() => onNavigate('login')}
@@ -211,8 +219,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
 
       <footer className="border-t border-[#0F2A44]/[0.08] bg-white py-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#64748B]">
-          <span>ApnaSchool Education Platform</span>
-          <div className="flex items-center gap-6">
+          <span>
+            ApnaSchool Education Platform • <span className="font-semibold text-[#0F2A44]">Built by Ranjha Farhan</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-6">
+            <button type="button" onClick={() => onNavigate('download')} className="text-[#2563EB] font-medium hover:underline cursor-pointer py-1">
+              Install &amp; Share App
+            </button>
             <button type="button" onClick={() => onNavigate('login')} className="hover:text-[#0F2A44] cursor-pointer py-1">
               Login
             </button>

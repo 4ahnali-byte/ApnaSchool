@@ -76,6 +76,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           Skip to Sign In
         </button>
       </motion.div>
+
+      <p className="mt-8 text-xs font-medium text-[#64748B]">
+        Built by <span className="font-semibold text-[#0F2A44]">Ranjha Farhan</span>
+      </p>
     </div>
   );
 };

@@ -53,6 +53,8 @@ import { OnboardingPage } from './pages/common/OnboardingPage';
 import { LandingPage } from './pages/common/LandingPage';
 import { LoginPage } from './pages/common/LoginPage';
 import { ForgotPasswordPage } from './pages/common/ForgotPasswordPage';
+import { AppDownloadPage } from './pages/common/AppDownloadPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SuperAdminPages } from './pages/superadmin/SuperAdminPages';
 import { ApkDownloadPage } from './pages/common/ApkDownloadPage';
 import { PrincipalPages } from './pages/principal/PrincipalPages';
@@ -252,8 +254,16 @@ const ApnaSchoolRouter: React.FC = () => {
     resetRequests,
   } = useSchool();
 
-  const [commonPage, setCommonPage] = useState<CommonPage>('splash');
+  const isDirectDownloadUrl =
+    typeof window !== 'undefined' &&
+    (new URLSearchParams(window.location.search).get('page') === 'download' ||
+      window.location.pathname === '/download');
+
+  const [commonPage, setCommonPage] = useState<CommonPage>(
+    isDirectDownloadUrl ? 'download' : 'splash'
+  );
   const [commonDir, setCommonDir] = useState<'forward' | 'back'>('forward');
+  const [showDownloadView, setShowDownloadView] = useState(isDirectDownloadUrl);
 
   const [rolePage, setRolePage] = useState<string>('sa-dashboard');
   const [pageHistory, setPageHistory] = useState<string[]>([]);
@@ -352,9 +362,20 @@ const ApnaSchoolRouter: React.FC = () => {
     adminViewPref === 'mobile' || (adminViewPref === 'auto' && isViewportMobile);
 
   const navigateCommon = (target: CommonPage) => {
-    const order: CommonPage[] = ['splash', 'onboarding', 'landing', 'login', 'forgot'];
+    const order: CommonPage[] = ['splash', 'onboarding', 'landing', 'login', 'forgot', 'download'];
     setCommonDir(order.indexOf(target) >= order.indexOf(commonPage) ? 'forward' : 'back');
     setCommonPage(target);
+  };
+
+  const closeDownloadView = () => {
+    setShowDownloadView(false);
+    if (typeof window !== 'undefined' && (window.location.search.includes('page=download') || window.location.pathname === '/download')) {
+      window.history.replaceState({}, '', '/');
+    }
+    if (!currentUser) {
+      setCommonDir('back');
+      setCommonPage('login');
+    }
   };
 
   const navigateRolePage = (nextPage: string) => {
@@ -381,6 +402,7 @@ const ApnaSchoolRouter: React.FC = () => {
     clearSessionBiometricUnlocked();
     setBiometricLocked(false);
     setShowBiometricModal(false);
+    setShowDownloadView(false);
     await logout();
     setShowChangePwModal(false);
     setIsFirstLoginModal(false);
@@ -388,6 +410,16 @@ const ApnaSchoolRouter: React.FC = () => {
     setCommonDir('back');
     setCommonPage('login');
   };
+
+  // Dedicated Share & App Download portal (?page=download or /download or in-app trigger)
+  if (showDownloadView || (!currentUser && commonPage === 'download')) {
+    return (
+      <AppDownloadPage
+        onBack={closeDownloadView}
+        backLabel={currentUser ? 'Back to Workspace' : 'Back to Login'}
+      />
+    );
+  }
 
   // Wait for persisted session restoration before showing Splash/Login so signed-in users never re-login
   if (!authReady || (firebaseUser && loadingData && !currentUser)) {
@@ -465,6 +497,7 @@ const ApnaSchoolRouter: React.FC = () => {
         {commonPage === 'landing' && <LandingPage onNavigate={navigateCommon} />}
         {commonPage === 'login' && <LoginPage onNavigate={navigateCommon} />}
         {commonPage === 'forgot' && <ForgotPasswordPage onNavigate={navigateCommon} />}
+        {commonPage === 'download' && <AppDownloadPage onBack={closeDownloadView} />}
       </PageTransition>
     );
   }
@@ -569,6 +602,7 @@ const ApnaSchoolRouter: React.FC = () => {
             }}
             onOpenBiometric={handleOpenBiometric}
             onLockApp={handleLockAppNow}
+            onOpenDownload={() => setShowDownloadView(true)}
             onLogout={handleLogout}
           >
             <SuperAdminPages
@@ -594,6 +628,7 @@ const ApnaSchoolRouter: React.FC = () => {
             }}
             onOpenBiometric={handleOpenBiometric}
             onLockApp={handleLockAppNow}
+            onOpenDownload={() => setShowDownloadView(true)}
             onLogout={handleLogout}
           >
             <SuperAdminPages
@@ -671,6 +706,7 @@ const ApnaSchoolRouter: React.FC = () => {
             }}
             onOpenBiometric={handleOpenBiometric}
             onLockApp={handleLockAppNow}
+            onOpenDownload={() => setShowDownloadView(true)}
             onLogout={handleLogout}
           >
             <PrincipalPages
@@ -694,6 +730,7 @@ const ApnaSchoolRouter: React.FC = () => {
             }}
             onOpenBiometric={handleOpenBiometric}
             onLockApp={handleLockAppNow}
+            onOpenDownload={() => setShowDownloadView(true)}
             onLogout={handleLogout}
           >
             <PrincipalPages
@@ -759,6 +796,7 @@ const ApnaSchoolRouter: React.FC = () => {
           }}
           onOpenBiometric={handleOpenBiometric}
           onLockApp={handleLockAppNow}
+          onOpenDownload={() => setShowDownloadView(true)}
           onLogout={handleLogout}
         >
           <TeacherPages
@@ -826,6 +864,7 @@ const ApnaSchoolRouter: React.FC = () => {
           }}
           onOpenBiometric={handleOpenBiometric}
           onLockApp={handleLockAppNow}
+          onOpenDownload={() => setShowDownloadView(true)}
           onLogout={handleLogout}
         >
           <StudentPages
@@ -891,6 +930,7 @@ const ApnaSchoolRouter: React.FC = () => {
         }}
         onOpenBiometric={handleOpenBiometric}
         onLockApp={handleLockAppNow}
+        onOpenDownload={() => setShowDownloadView(true)}
         onLogout={handleLogout}
       >
         <ParentPages
@@ -938,6 +978,7 @@ export default function App() {
       <MotionConfig reducedMotion="user">
         <SchoolProvider>
           <ApnaSchoolRouter />
+          <OfflineIndicator />
         </SchoolProvider>
       </MotionConfig>
     </ErrorBoundary>

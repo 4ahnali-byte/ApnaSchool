@@ -164,7 +164,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
       </main>
 
       <footer className="text-center text-xs text-[#64748B]">
-        ApnaSchool Campus Platform
+        ApnaSchool Campus Platform • <span className="font-semibold text-[#0F2A44]">Built by Ranjha Farhan</span>
       </footer>
     </div>
   );

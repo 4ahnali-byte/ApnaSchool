@@ -8,15 +8,10 @@ import {
 } from 'firebase/auth';
 import {
   doc,
-  getDoc,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   type Firestore,
-  type DocumentData,
-  type DocumentSnapshot,
 } from 'firebase/firestore';
 import {
   getDownloadURL,
@@ -64,6 +59,10 @@ export const FIRESTORE_DATABASE_ID = hasCompleteCustomFirebaseEnv
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
 export const SUPER_ADMIN_EMAILS: readonly string[] = Array.from(
   new Set([
+    ...(isValidEnvValue(import.meta.env.VITE_SUPER_ADMIN_EMAIL) &&
+    import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim() !== 'admin@apnaschool.app'
+      ? [import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim().toLowerCase()]
+      : []),
     'fazianali793@gmail.com',
     'adilzafar4166@gmail.com',
     'fa7289480@gmail.com',
@@ -86,48 +85,19 @@ export function getSuperAdminCodeForEmail(email?: string | null): string {
 
 const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(resolvedConfig);
 
-function createDb(): Firestore {
-  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        FIRESTORE_DATABASE_ID
-      );
-    } catch {
-      // Fallback if Firestore was already initialized (e.g. HMR)
-      return getFirestore(app, FIRESTORE_DATABASE_ID);
-    }
-  }
-  return getFirestore(app, FIRESTORE_DATABASE_ID);
-}
-
-export const db = createDb();
-
-/** Read a signed-in user's public profile. A missing profile is a normal null result. */
-export async function getUserProfile(uid: string): Promise<DocumentSnapshot<DocumentData> | null> {
-  if (!uid || uid.trim().length === 0) {
-    throw new Error('getUserProfile requires a non-empty Firebase UID.');
-  }
+function createFirestoreDb(): Firestore {
   try {
-    const snapshot = await getDoc(doc(db, 'users', uid));
-    return snapshot.exists() ? snapshot : null;
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : 'unknown';
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[ApnaSchool] getUserProfile failed', { uid, code, message, error });
-    throw error;
+    return initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      FIRESTORE_DATABASE_ID
+    );
+  } catch {
+    return getFirestore(app, FIRESTORE_DATABASE_ID);
   }
 }
 
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -223,7 +193,7 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('[ApnaSchool] Firestore operation failed', { ...errInfo, originalError: error });
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 

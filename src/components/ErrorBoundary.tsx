@@ -1,6 +1,10 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { FirestoreErrorInfo } from '../lib/firebase';
+import {
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+  FirestoreErrorInfo,
+} from '../lib/firebase';
 import { BUTTON_VARIANTS, ICON_STROKE_WIDTH, SURFACES } from '../theme/designTokens';
 import { ApnaSchoolLogo } from './ApnaSchoolLogo';
 
@@ -19,10 +23,6 @@ export class ErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[ApnaSchool] Unhandled application error', { error, componentStack: info.componentStack });
-  }
-
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let message = error.message || 'An unexpected error occurred.';
     let detail: string | undefined;
@@ -33,10 +33,10 @@ export class ErrorBoundary extends React.Component<
           message = 'Daily Firestore read/write quota reached. Please try again tomorrow or upgrade your Firebase plan.';
         } else if (parsed.error.includes('Missing or insufficient permissions')) {
           message = 'Permission denied for this database operation. Please ensure your account is verified and has access to this campus.';
-        } else if (/\binternal\b|unavailable|deadline-exceeded|network/i.test(parsed.error)) {
-          message = 'We could not connect to the school database. Check your internet connection and try again.';
+        } else if (/\binternal\b|unavailable|deadline-exceeded|network|not-found/i.test(parsed.error)) {
+          message = `Database connection failed (${FIREBASE_PROJECT_ID} / ${FIRESTORE_DATABASE_ID}). Check your internet connection and verify Firestore database configuration.`;
         } else {
-          message = 'The database request could not be completed. Please try again. If this continues, contact your administrator.';
+          message = parsed.error;
         }
         detail = `Operation: ${parsed.operationType} · Path: ${parsed.path || 'unknown'}${parsed.errorCode ? ` · Code: ${parsed.errorCode}` : ''}`;
       }
@@ -78,7 +78,7 @@ export class ErrorBoundary extends React.Component<
                 className={`flex-1 ${BUTTON_VARIANTS.primary}`}
               >
                 <RotateCcw className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
-                <span>Try Again</span>
+                <span>Reload ApnaSchool</span>
               </button>
             </div>
           </div>

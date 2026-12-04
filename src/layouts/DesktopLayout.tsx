@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut, KeyRound, Menu, X, Smartphone, Fingerprint, Lock } from 'lucide-react';
+import { LogOut, KeyRound, Menu, X, Smartphone, Fingerprint, Lock, Download } from 'lucide-react';
 import { ApnaSchoolLogo } from '../components/ApnaSchoolLogo';
 import { PageTransition, PressButton } from '../components/MotionPrimitives';
 import { BUTTON_VARIANTS, ICON_STROKE_WIDTH } from '../theme/designTokens';
@@ -24,6 +24,7 @@ interface DesktopLayoutProps {
   onChangePassword: () => void;
   onOpenBiometric?: () => void;
   onLockApp?: () => void;
+  onOpenDownload?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -39,6 +40,7 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
   onChangePassword,
   onOpenBiometric,
   onLockApp,
+  onOpenDownload,
   onLogout,
   children,
 }) => {
@@ -157,6 +159,16 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
             <span>Lock App Now</span>
           </button>
         )}
+        {onOpenDownload && (
+          <button
+            type="button"
+            onClick={onOpenDownload}
+            className={`w-full ${BUTTON_VARIANTS.ghost} justify-start px-3`}
+          >
+            <Download className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Install &amp; Share App</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onChangePassword}
@@ -173,6 +185,9 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
           <LogOut className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
           <span>Sign Out</span>
         </PressButton>
+        <div className="pt-2 px-3 text-[11px] text-[#64748B]">
+          Built by <span className="font-semibold text-[#0F2A44]">Ranjha Farhan</span>
+        </div>
       </div>
     </div>
   );
@@ -248,10 +263,25 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto flex flex-col justify-between">
           <PageTransition pageKey={activePage} direction={direction}>
             {children}
           </PageTransition>
+          <footer className="mt-8 pt-4 border-t border-[#0F2A44]/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+            <span>
+              ApnaSchool Campus Platform • <span className="font-semibold text-[#0F2A44]">Built by Ranjha Farhan</span>
+            </span>
+            {onOpenDownload && (
+              <button
+                type="button"
+                onClick={onOpenDownload}
+                className="inline-flex items-center gap-1.5 text-[#2563EB] font-medium hover:underline cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                <span>Install &amp; Share App Link</span>
+              </button>
+            )}
+          </footer>
         </main>
       </div>
     </div>

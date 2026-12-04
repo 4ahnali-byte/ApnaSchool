@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Check, Copy, KeyRound, Eye, EyeOff, ShieldCheck, Printer } from 'lucide-react';
 import { ApnaSchoolLogo } from './ApnaSchoolLogo';
+import { copyTextReliably } from '../hooks/usePWAInstall';
 import {
   BUTTON_VARIANTS,
   CONTROLS,
@@ -145,25 +146,24 @@ export const AutoCredentialBox: React.FC<{
   password: string;
   label?: string;
 }> = ({ userId, password, label = 'Auto-Generated Credentials' }) => {
+  const [copiedId, setCopiedId] = useState(false);
   const [copiedPw, setCopiedPw] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
 
+  const handleCopyId = async () => {
+    await copyTextReliably(userId);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1800);
+  };
+
   const handleCopyPassword = async () => {
-    try {
-      await navigator.clipboard.writeText(password);
-    } catch {
-      // ignore clipboard restrictions
-    }
+    await copyTextReliably(password);
     setCopiedPw(true);
     setTimeout(() => setCopiedPw(false), 1800);
   };
 
   const handleCopyBoth = async () => {
-    try {
-      await navigator.clipboard.writeText(`User ID: ${userId}\nPassword: ${password}`);
-    } catch {
-      // ignore
-    }
+    await copyTextReliably(`User ID: ${userId}\nPassword: ${password}`);
     setCopiedAll(true);
     setTimeout(() => setCopiedAll(false), 1800);
   };
@@ -186,24 +186,39 @@ export const AutoCredentialBox: React.FC<{
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="rounded-lg bg-white border border-[#BBF7D0]/80 px-3.5 py-2.5">
-          <div className="text-xs text-[#64748B]">User ID</div>
-          <div className="font-mono text-sm font-semibold text-[#0F2A44] tabular-nums mt-0.5">
-            {userId}
+        <div className="rounded-lg bg-white border border-[#BBF7D0]/80 px-3.5 py-2.5 flex flex-col min-[360px]:flex-row min-[360px]:items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="text-xs text-[#64748B]">User ID</div>
+            <div className="font-mono text-sm font-semibold text-[#0F2A44] tabular-nums mt-0.5 truncate select-all">
+              {userId}
+            </div>
           </div>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.98 }}
+            onClick={() => void handleCopyId()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] hover:bg-[#1E3A5F] text-white text-xs font-medium min-h-9 px-3 py-1.5 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2A44] focus-visible:ring-offset-2"
+          >
+            {copiedId ? (
+              <Check className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+            ) : (
+              <Copy className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+            )}
+            <span>{copiedId ? 'Copied ID' : 'Copy ID'}</span>
+          </motion.button>
         </div>
 
         <div className="rounded-lg bg-white border border-[#BBF7D0]/80 px-3.5 py-2.5 flex flex-col min-[360px]:flex-row min-[360px]:items-center justify-between gap-2.5">
           <div className="min-w-0">
             <div className="text-xs text-[#64748B]">Password</div>
-            <div className="font-mono text-sm font-semibold text-[#0F2A44] tabular-nums mt-0.5 truncate">
+            <div className="font-mono text-sm font-semibold text-[#0F2A44] tabular-nums mt-0.5 truncate select-all">
               {password}
             </div>
           </div>
           <motion.button
             type="button"
             whileTap={{ scale: 0.98 }}
-            onClick={handleCopyPassword}
+            onClick={() => void handleCopyPassword()}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium min-h-9 px-3 py-1.5 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A] focus-visible:ring-offset-2"
           >
             {copiedPw ? (
@@ -211,12 +226,12 @@ export const AutoCredentialBox: React.FC<{
             ) : (
               <Copy className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             )}
-            <span>{copiedPw ? 'Copied' : 'Copy Password'}</span>
+            <span>{copiedPw ? 'Copied Password' : 'Copy Password'}</span>
           </motion.button>
         </div>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-3 print:hidden">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2.5 print:hidden">
         <button
           type="button"
           onClick={() => {
@@ -224,17 +239,22 @@ export const AutoCredentialBox: React.FC<{
               window.print();
             }
           }}
-          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2A44] hover:text-[#2563EB] cursor-pointer py-1 px-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F2A44] hover:text-[#2563EB] cursor-pointer py-1.5 px-2.5 rounded-lg border border-[#0F2A44]/15 bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
         >
           <Printer className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
           <span>Print Slip</span>
         </button>
         <button
           type="button"
-          onClick={handleCopyBoth}
-          className="text-xs font-medium text-[#15803D] hover:underline cursor-pointer py-1 px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A]"
+          onClick={() => void handleCopyBoth()}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D] hover:bg-[#DCFCE7] cursor-pointer py-1.5 px-3 rounded-lg border border-[#16A34A]/30 bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A]"
         >
-          {copiedAll ? 'ID and Password Copied' : 'Copy ID and Password'}
+          {copiedAll ? (
+            <Check className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+          ) : (
+            <Copy className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+          )}
+          <span>{copiedAll ? 'ID & Password Copied!' : 'Copy ID & Password'}</span>
         </button>
       </div>
     </motion.div>

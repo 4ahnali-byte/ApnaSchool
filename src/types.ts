@@ -13,7 +13,8 @@ export type CommonPage =
   | 'onboarding'
   | 'landing'
   | 'login'
-  | 'forgot';
+  | 'forgot'
+  | 'download';
 
 export type SuperAdminPage =
   | 'sa-dashboard'
