@@ -40,7 +40,10 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn() && request.auth.token.superAdmin == true;
+      return isSignedIn() && userDocExists() &&
+        userDoc().role == 'SUPER_ADMIN' &&
+        userDoc().status == 'Active' &&
+        (!('active' in userDoc()) || userDoc().active == true);
     }
 
     function isActiveUser() {
