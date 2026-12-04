@@ -119,18 +119,6 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     updateUserAvatar,
   } = useSchool();
 
-  const linkedChildIds = Array.from(new Set([...(currentUser?.linkedStudentIds || []), ...(currentUser?.linkedStudentId ? [currentUser.linkedStudentId] : [])]));
-  const [selectedChildId, setSelectedChildId] = useState(() => {
-    const stored = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('apnaschool:selected-child') : null;
-    return stored && linkedChildIds.includes(stored) ? stored : (linkedChildIds[0] || '');
-  });
-  useEffect(() => {
-    if (!linkedChildIds.includes(selectedChildId)) setSelectedChildId(linkedChildIds[0] || '');
-  }, [linkedChildIds.join('|'), selectedChildId]);
-  useEffect(() => {
-    if (selectedChildId && typeof sessionStorage !== 'undefined') sessionStorage.setItem('apnaschool:selected-child', selectedChildId);
-  }, [selectedChildId]);
-  const childId = linkedChildIds.includes(selectedChildId) ? selectedChildId : (linkedChildIds[0] || '');
   const linkedStudentIds = useMemo(() => {
     const raw = [
       ...(currentUser?.linkedStudentIds || []),
