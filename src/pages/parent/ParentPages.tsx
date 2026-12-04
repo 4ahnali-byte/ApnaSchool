@@ -434,7 +434,6 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
-      <div className="space-y-4">\n        {childSwitcher}
       <div className="space-y-4">
         {childSwitcher}
         <div className={`${SURFACES.card} p-4`}>

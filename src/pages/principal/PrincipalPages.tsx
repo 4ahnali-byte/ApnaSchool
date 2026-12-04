@@ -731,6 +731,8 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                     <th scope="col" className="py-3 px-4">Subject</th>
                     <th scope="col" className="py-3 px-4">Assigned Classes</th>
                     <th scope="col" className="py-3 px-4">Password</th>
+                    <th scope="col" className="py-3 px-4">Phone</th>
+                    <th scope="col" className="py-3 px-4">Child Access</th>
                     <th scope="col" className="py-3 px-4">Status</th>
                     <th scope="col" className="py-3 pl-4 text-right">Actions</th>
                   </tr>
@@ -1420,6 +1422,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                             <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name}</label>)}</div>
                             <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save</button>
                           </details>
+                        </td>
                         <td className="py-3 px-4">
                           <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
                             <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
