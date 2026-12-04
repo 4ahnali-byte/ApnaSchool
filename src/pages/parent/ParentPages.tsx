@@ -119,6 +119,18 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     updateUserAvatar,
   } = useSchool();
 
+  const linkedChildIds = Array.from(new Set([...(currentUser?.linkedStudentIds || []), ...(currentUser?.linkedStudentId ? [currentUser.linkedStudentId] : [])]));
+  const [selectedChildId, setSelectedChildId] = useState(() => {
+    const stored = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('apnaschool:selected-child') : null;
+    return stored && linkedChildIds.includes(stored) ? stored : (linkedChildIds[0] || '');
+  });
+  useEffect(() => {
+    if (!linkedChildIds.includes(selectedChildId)) setSelectedChildId(linkedChildIds[0] || '');
+  }, [linkedChildIds.join('|'), selectedChildId]);
+  useEffect(() => {
+    if (selectedChildId && typeof sessionStorage !== 'undefined') sessionStorage.setItem('apnaschool:selected-child', selectedChildId);
+  }, [selectedChildId]);
+  const childId = linkedChildIds.includes(selectedChildId) ? selectedChildId : (linkedChildIds[0] || '');
   const linkedStudentIds = useMemo(() => {
     const raw = [
       ...(currentUser?.linkedStudentIds || []),
@@ -214,6 +226,15 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
   useEffect(() => {
     setActionError('');
   }, [activePage]);
+
+  const childSwitcher = linkedChildIds.length > 1 ? (
+    <div className={`${SURFACES.card} p-3`}>
+      <label htmlFor="parent-child-switcher" className={TYPE.label}>Viewing child</label>
+      <select id="parent-child-switcher" value={childId} onChange={(e) => setSelectedChildId(e.target.value)} className={CONTROLS.select}>
+        {linkedChildIds.map((id) => { const item = users.find((u) => u.id === id); return <option key={id} value={id}>{item?.name || id} · {item?.className || 'Class pending'}</option>; })}
+      </select>
+    </div>
+  ) : null;
 
   const errorBanner = actionError ? (
     <div
@@ -413,6 +434,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
+      <div className="space-y-4">\n        {childSwitcher}
       <div className="space-y-4">
         {childSwitcher}
         <div className={`${SURFACES.card} p-4`}>
@@ -573,6 +595,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
+      <div className="space-y-4">\n        {childSwitcher}
       <div className="space-y-4">
         {childSwitcher}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
@@ -859,6 +882,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
     return (
       <div className="space-y-4">
+        {childSwitcher}
         {errorBanner}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
           <button
@@ -1004,6 +1028,7 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
 
   return (
     <div className="space-y-3.5">
+      {childSwitcher}
       {errorBanner}
       <div className={`${SURFACES.card} p-5 text-center`}>
         {currentUser?.avatarUrl ? (

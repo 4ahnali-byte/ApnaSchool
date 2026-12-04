@@ -29,6 +29,9 @@ export type SuperAdminPage =
 export type PrincipalPage =
   | 'pr-dashboard'
   | 'pr-teachers'
+  | 'pr-staff-attendance'
+  | 'pr-payroll'
+  | 'pr-homework'
   | 'pr-students'
   | 'pr-parents'
   | 'pr-classes'
@@ -43,7 +46,8 @@ export type TeacherPage =
   | 'tc-marks'
   | 'tc-timetable'
   | 'tc-messages'
-  | 'tc-profile';
+  | 'tc-profile'
+  | 'tc-payroll';
 
 export type StudentPage =
   | 'st-home'
@@ -183,6 +187,39 @@ export interface AttendanceEntry {
   status: 'Present' | 'Absent' | 'Late' | 'Leave';
   markedBy: string;
   markedByUid?: string;
+}
+
+
+export interface TeacherAttendanceEntry {
+  id: string;
+  schoolId: string;
+  principalUid: string;
+  teacherId: string;
+  teacherUid: string;
+  teacherName: string;
+  date: string;
+  status: 'Present' | 'Absent' | 'Late' | 'Leave';
+  markedByUid: string;
+}
+
+export interface TeacherSalary {
+  id: string;
+  schoolId: string;
+  principalUid: string;
+  teacherId: string;
+  teacherUid: string;
+  teacherName: string;
+  month: string;
+  baseSalary: number;
+  allowances: number;
+  deductions: number;
+  absentDays: number;
+  absentDeduction: number;
+  advances: number;
+  otherDeductions: number;
+  netSalary: number;
+  status: 'Paid' | 'Unpaid';
+  paidAt?: string;
 }
 
 export interface HomeworkItem {
