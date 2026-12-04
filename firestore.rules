@@ -23,6 +23,19 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email in [
+          'fazianali793@gmail.com',
+          'adilzafar4166@gmail.com',
+          'fa7289480@gmail.com'
+        ];
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
