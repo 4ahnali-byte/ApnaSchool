@@ -215,15 +215,6 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     setActionError('');
   }, [activePage]);
 
-  const childSwitcher = linkedChildIds.length > 1 ? (
-    <div className={`${SURFACES.card} p-3`}>
-      <label htmlFor="parent-child-switcher" className={TYPE.label}>Viewing child</label>
-      <select id="parent-child-switcher" value={childId} onChange={(e) => setSelectedChildId(e.target.value)} className={CONTROLS.select}>
-        {linkedChildIds.map((id) => { const item = users.find((u) => u.id === id); return <option key={id} value={id}>{item?.name || id} · {item?.className || 'Class pending'}</option>; })}
-      </select>
-    </div>
-  ) : null;
-
   const errorBanner = actionError ? (
     <div
       role="alert"
