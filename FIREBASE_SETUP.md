@@ -10,7 +10,7 @@ ApnaSchool runs 100% on **Firebase** (**Firebase Authentication**, **Cloud Fires
 - **Firestore Database ID**: `ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea`
 - **Auth Domain**: `effective-quanta-r91ww.firebaseapp.com`
 - **Storage Bucket**: `effective-quanta-r91ww.firebasestorage.app`
-- **Super Admin Bootstrap Email**: `fazianali793@gmail.com` (`VITE_SUPER_ADMIN_EMAIL` override supported)
+- **Super Admin Bootstrap Emails** are maintained server-side in `functions/index.js`; they are not configured through a Vite environment variable.
 
 ---
 
@@ -116,7 +116,7 @@ npm run build
 npx eslint firestore.rules
 npx tsx firestore.rules.test.ts
 
-# Deploy Cloud Functions, Firestore rules, Storage rules, and Firebase Hosting
+# Deploy Cloud Functions, Firestore, Storage, and Hosting
 firebase login
 firebase deploy --only functions,firestore,storage,hosting
 ```
@@ -134,7 +134,8 @@ Only the three bootstrapped, verified Super Admin emails in `storage.rules` can 
 that list aligned with the server allowlist in `functions/index.js` if authorized admins change.
 
 Publishing and removal are performed by authenticated Firebase callable functions, which verify
-the caller's active Super Admin profile and the uploaded object's ownership and metadata. Public
+the server-issued Super Admin claim (bootstrapped from the active profile or server-side allowlist)
+and the uploaded object's ownership and metadata. Public
 download pages use `/download?release={id}`. The `/api/apk-release` endpoint returns only published
 release metadata; `/api/apk-download` streams the APK and records a download only after the response
 finishes. Download event records contain the release/version and server timestamp, not IP addresses
