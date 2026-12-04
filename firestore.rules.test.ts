@@ -8,6 +8,7 @@ export interface AuthContext {
   uid: string;
   email: string;
   emailVerified: boolean;
+  superAdmin?: boolean;
 }
 
 export interface EvalResult {
@@ -16,13 +17,8 @@ export interface EvalResult {
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
-const SUPER_ADMIN_EMAILS = [
-  'fazianali793@gmail.com',
-  'adilzafar4166@gmail.com',
-  'fa7289480@gmail.com',
-];
-const SUPER_ADMIN_EMAIL = SUPER_ADMIN_EMAILS[0];
 const REQUEST_TIME_TOKEN = '__SERVER_TIMESTAMP__';
+const SUPER_ADMIN_EMAIL = 'fazianali793@gmail.com';
 
 export function isValidId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && VALID_ID_REGEX.test(id);
@@ -32,19 +28,15 @@ export function isSignedIn(auth: AuthContext | null): boolean {
   return Boolean(auth && auth.uid);
 }
 
-export function isVerifiedUser(auth: AuthContext | null): boolean {
-  return Boolean(auth && auth.uid && auth.emailVerified === true);
-}
-
-export function isBootstrappedSuperAdmin(auth: AuthContext | null): boolean {
-  return isVerifiedUser(auth) && SUPER_ADMIN_EMAILS.includes(auth!.email);
+export function isSuperAdmin(auth: AuthContext | null): boolean {
+  return Boolean(auth && auth.uid && auth.superAdmin === true);
 }
 
 export function isActiveUserDoc(
   auth: AuthContext | null,
   userDoc: { status?: string; active?: boolean } | null
 ): boolean {
-  if (isBootstrappedSuperAdmin(auth)) return true;
+  if (isSuperAdmin(auth)) return true;
   if (!isSignedIn(auth) || !userDoc) return false;
   return userDoc.status === 'Active' && (userDoc.active === undefined || userDoc.active === true);
 }
@@ -86,7 +78,7 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
         };
         const allowed =
           isSignedIn(auth) &&
-          (isBootstrappedSuperAdmin(auth) ||
+          (isSuperAdmin(auth) ||
             actorRole === 'SUPER_ADMIN' ||
             (actorRole === 'PRINCIPAL' && ['TEACHER', 'STUDENT', 'PARENT'].includes(payload.role)));
         return {
@@ -112,13 +104,13 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       },
     },
     {
-      name: '3. Email Spoofing With Unverified Admin Token',
+      name: '3. Email Spoofing Without Server-Issued Claim',
       run: () => {
         const auth: AuthContext = { uid: 'spoof', email: SUPER_ADMIN_EMAIL, emailVerified: false };
-        const allowed = isBootstrappedSuperAdmin(auth);
+        const allowed = isSuperAdmin(auth);
         return {
           allowed,
-          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: email_verified=false rejected',
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Email alone grants no admin access',
         };
       },
     },
@@ -142,7 +134,7 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       run: () => {
         const auth: AuthContext = { uid: 'teacher-1', email: 'tch-0001@sch-001.apnaschool.app', emailVerified: false };
         const targetUserId = 'student-victim';
-        const allowed = isSignedIn(auth) && (auth.uid === targetUserId || isBootstrappedSuperAdmin(auth));
+        const allowed = isSignedIn(auth) && (auth.uid === targetUserId || isSuperAdmin(auth));
         return {
           allowed,
           reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Non-owner private PII read blocked',
@@ -160,7 +152,7 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
           parentUids: ['prt-1'],
         };
         const studentsListAllowed =
-          isBootstrappedSuperAdmin(auth) ||
+          isSuperAdmin(auth) ||
           studentDoc.principalUid === auth.uid ||
           studentDoc.studentUid === auth.uid ||
           studentDoc.teacherUids.includes(auth.uid) ||
@@ -243,7 +235,7 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
         const actorRole: string = 'STUDENT';
         const allowed =
           isSignedIn(auth) &&
-          (actorRole === 'PRINCIPAL' || actorRole === 'TEACHER' || isBootstrappedSuperAdmin(auth));
+          (actorRole === 'PRINCIPAL' || actorRole === 'TEACHER' || isSuperAdmin(auth));
         return {
           allowed,
           reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Only educator/principal may write results',
@@ -262,3 +254,10 @@ export function assertAllDirtyDozenDenied(): boolean {
   const results = evaluateDirtyDozenPayloads();
   return results.every((r) => r.result.allowed === false);
 }
+
+const results = evaluateDirtyDozenPayloads();
+const failedCases = results.filter(({ result }) => result.allowed);
+if (failedCases.length > 0) {
+  throw new Error(`Firestore rules checks unexpectedly allowed: ${failedCases.map(({ name }) => name).join(', ')}`);
+}
+console.log(`Passed ${results.length} Firestore rules checks.`);

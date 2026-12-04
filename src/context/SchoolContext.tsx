@@ -31,6 +31,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import {
   OperationType,
   auth,
@@ -115,6 +116,12 @@ export function getRolePrefix(role: UserRole): string {
     case UserRole.PARENT:
       return 'PRT';
   }
+}
+
+async function syncSuperAdminClaim(user: FirebaseUser): Promise<void> {
+  const syncClaim = httpsCallable(getFunctions(undefined, 'us-central1'), 'syncSuperAdminClaim');
+  await syncClaim();
+  await user.getIdToken(true);
 }
 
 function formatTs(val: unknown): string {
@@ -505,7 +512,19 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       try {
         const userRef = doc(db, 'users', fbUser.uid);
+        const isBootstrapSuperAdmin =
+          fbUser.emailVerified && isSuperAdminEmail(fbUser.email);
+        if (isBootstrapSuperAdmin) {
+          await syncSuperAdminClaim(fbUser);
+        }
         const snap = await getDoc(userRef);
+        if (
+          snap.exists() &&
+          snap.data().role === UserRole.SUPER_ADMIN &&
+          !isBootstrapSuperAdmin
+        ) {
+          await syncSuperAdminClaim(fbUser);
+        }
 
         if (
           !snap.exists() &&
@@ -1858,6 +1877,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (isSuperAdminEmail(fbUser.email)) {
+        await syncSuperAdminClaim(fbUser);
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
         if (!snap.exists()) {

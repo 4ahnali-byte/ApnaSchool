@@ -23,24 +23,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isBootstrappedSuperAdmin() {
-      return isVerifiedUser() && request.auth.token.email in [
-        'fazianali793@gmail.com',
-        'adilzafar4166@gmail.com',
-        'fa7289480@gmail.com'
-      ];
     }
 
     function userDocExists() {
@@ -51,20 +39,16 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && request.auth.token.superAdmin == true;
+    }
+
     function isActiveUser() {
-      return isBootstrappedSuperAdmin() || (
+      return isSuperAdmin() || (
         isSignedIn() &&
         userDocExists() &&
         userDoc().status == 'Active' &&
         (!('active' in userDoc()) || userDoc().active == true)
-      );
-    }
-
-    function isSuperAdmin() {
-      return isBootstrappedSuperAdmin() || (
-        isActiveUser() &&
-        userDocExists() &&
-        userDoc().role == 'SUPER_ADMIN'
       );
     }
 
@@ -663,7 +647,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(schoolId) || existing().ownerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.ownerUid == request.auth.uid
       );
@@ -695,7 +679,7 @@ service cloud.firestore {
           isSuperAdmin() || isPrincipalOf(schoolId)
         );
         allow list: if isSignedIn() && (
-          isBootstrappedSuperAdmin() || resource.data.principalUid == request.auth.uid
+          isSuperAdmin() || resource.data.principalUid == request.auth.uid
         );
         allow create, update: if isValidId(schoolId) && isValidId(memberCode) && isActiveUser() &&
           isValidInviteSecret(incoming()) &&
@@ -724,7 +708,7 @@ service cloud.firestore {
         isOwner(userId) || isSuperAdmin() || isPrincipalOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.uid == request.auth.uid
       );
@@ -733,7 +717,6 @@ service cloud.firestore {
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          (isOwner(userId) && isBootstrappedSuperAdmin() && incoming().role == 'SUPER_ADMIN') ||
           (isSuperAdmin() && incoming().role in ['SUPER_ADMIN', 'PRINCIPAL']) ||
           (
             isPrincipalOf(incoming().schoolId) &&
@@ -775,7 +758,7 @@ service cloud.firestore {
           isOwner(userId) || isSuperAdmin()
         );
         allow list: if isSignedIn() && (
-          isBootstrappedSuperAdmin() || resource.data.uid == request.auth.uid
+          isSuperAdmin() || resource.data.uid == request.auth.uid
         );
         allow create, update: if isValidId(userId) && isValidId(docId) && isActiveUser() &&
           isValidUserPrivatePII(incoming()) &&
@@ -796,7 +779,7 @@ service cloud.firestore {
         existing().claimedByUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.claimedByUid == request.auth.uid
       );
@@ -835,7 +818,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.studentUid == request.auth.uid ||
         (resource.data.teacherUids is list && request.auth.uid in resource.data.teacherUids) ||
@@ -875,7 +858,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.teacherUid == request.auth.uid
       );
@@ -908,7 +891,7 @@ service cloud.firestore {
         isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().parentUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.parentUid == request.auth.uid
       );
@@ -941,7 +924,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.classTeacherUid == request.auth.uid
       );
@@ -979,7 +962,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() || resource.data.principalUid == request.auth.uid
+        isSuperAdmin() || resource.data.principalUid == request.auth.uid
       );
       allow create: if isValidId(sectionId) && isActiveUser() &&
         isValidSection(incoming()) &&
@@ -1004,7 +987,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.teacherUid == request.auth.uid
       );
@@ -1031,7 +1014,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.teacherUid == request.auth.uid
       );
@@ -1061,7 +1044,7 @@ service cloud.firestore {
         (existing().parentUids is list && request.auth.uid in existing().parentUids)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.markedByUid == request.auth.uid ||
         resource.data.studentUid == request.auth.uid ||
@@ -1092,7 +1075,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.assignedByUid == request.auth.uid
       );
@@ -1121,7 +1104,7 @@ service cloud.firestore {
           isEducatorOf(get(/databases/$(database)/documents/homework/$(homeworkId)).data.schoolId)
         );
         allow list: if isSignedIn() && (
-          isBootstrappedSuperAdmin() || resource.data.studentUid == request.auth.uid
+          isSuperAdmin() || resource.data.studentUid == request.auth.uid
         );
         allow create, update: if isValidId(homeworkId) && isValidId(studentUid) && isActiveUser() &&
           isOwner(studentUid) &&
@@ -1138,7 +1121,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.createdByUid == request.auth.uid
       );
@@ -1169,7 +1152,7 @@ service cloud.firestore {
         (existing().parentUids is list && request.auth.uid in existing().parentUids)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.gradedByUid == request.auth.uid ||
         resource.data.studentUid == request.auth.uid ||
@@ -1203,7 +1186,7 @@ service cloud.firestore {
         (existing().parentUids is list && request.auth.uid in existing().parentUids)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.studentUid == request.auth.uid ||
         (resource.data.parentUids is list && request.auth.uid in resource.data.parentUids)
@@ -1254,7 +1237,7 @@ service cloud.firestore {
         (existing().parentUids is list && request.auth.uid in existing().parentUids)
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.paidByUid == request.auth.uid ||
         resource.data.studentUid == request.auth.uid ||
@@ -1276,7 +1259,7 @@ service cloud.firestore {
         isSuperAdmin() || isMemberOf(existing().schoolId) || existing().audience == 'All' || existing().schoolId == 'PLATFORM'
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.authorUid == request.auth.uid ||
         resource.data.schoolId == 'PLATFORM'
@@ -1298,7 +1281,7 @@ service cloud.firestore {
         isSuperAdmin() || existing().recipientUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() || resource.data.recipientUid == request.auth.uid
+        isSuperAdmin() || resource.data.recipientUid == request.auth.uid
       );
       allow create: if isValidId(notificationId) && isActiveUser() &&
         isValidNotification(incoming()) &&
@@ -1322,7 +1305,7 @@ service cloud.firestore {
         request.auth.uid in existing().participantUids
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         (resource.data.participantUids is list && request.auth.uid in resource.data.participantUids)
       );
@@ -1342,7 +1325,7 @@ service cloud.firestore {
         (existing().authorityRole == 'PRINCIPAL' && isPrincipalOf(existing().schoolId))
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.requestedByUid == request.auth.uid
       );
@@ -1374,7 +1357,7 @@ service cloud.firestore {
         isSuperAdmin() || isPrincipalOf(existing().schoolId) || existing().actorUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isBootstrappedSuperAdmin() ||
+        isSuperAdmin() ||
         resource.data.principalUid == request.auth.uid ||
         resource.data.actorUid == request.auth.uid
       );
@@ -1387,7 +1370,7 @@ service cloud.firestore {
 
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && isActiveUser();
-      allow list: if isBootstrappedSuperAdmin();
+      allow list: if isSuperAdmin();
       allow create, update: if isValidId(settingId) && isSuperAdmin() &&
         isValidSettings(incoming()) &&
         incoming().updatedAt == request.time;

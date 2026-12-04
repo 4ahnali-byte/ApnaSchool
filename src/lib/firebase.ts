@@ -61,10 +61,6 @@ export const FIRESTORE_DATABASE_ID = hasCompleteCustomFirebaseEnv
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
 export const SUPER_ADMIN_EMAILS: readonly string[] = Array.from(
   new Set([
-    ...(isValidEnvValue(import.meta.env.VITE_SUPER_ADMIN_EMAIL) &&
-    import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim() !== 'admin@apnaschool.app'
-      ? [import.meta.env.VITE_SUPER_ADMIN_EMAIL.trim().toLowerCase()]
-      : []),
     'fazianali793@gmail.com',
     'adilzafar4166@gmail.com',
     'fa7289480@gmail.com',

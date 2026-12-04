@@ -1,6 +1,7 @@
 const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { getApp, getApps, initializeApp } = require('firebase-admin/app');
+const { getAuth } = require('firebase-admin/auth');
 const { FieldValue, Timestamp, getFirestore } = require('firebase-admin/firestore');
 const { getStorage } = require('firebase-admin/storage');
 const { HttpsError, onCall, onRequest } = require('firebase-functions/v2/https');
@@ -11,6 +12,10 @@ const APK_CONTENT_TYPE = 'application/vnd.android.package-archive';
 const MAX_APK_SIZE_BYTES = 500 * 1024 * 1024;
 const DEFAULT_STORAGE_BUCKET = 'effective-quanta-r91ww.firebasestorage.app';
 const BOOTSTRAPPED_SUPER_ADMINS = new Set([
+  ...(process.env.SUPER_ADMIN_BOOTSTRAP_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
   'fazianali793@gmail.com',
   'adilzafar4166@gmail.com',
   'fa7289480@gmail.com',
@@ -39,6 +44,9 @@ async function requireSuperAdmin(request) {
   if (request.auth.token.email_verified !== true) {
     throw new HttpsError('permission-denied', 'Verify your Super Admin email before managing releases.');
   }
+  if (request.auth.token.superAdmin === true) {
+    return;
+  }
   const userSnapshot = await db.doc(`users/${request.auth.uid}`).get();
   const profile = userSnapshot.data();
   const profileIsAdmin =
@@ -49,7 +57,19 @@ async function requireSuperAdmin(request) {
   if (!profileIsAdmin && !BOOTSTRAPPED_SUPER_ADMINS.has(email)) {
     throw new HttpsError('permission-denied', 'Only active Super Admin accounts can manage APK releases.');
   }
+  const auth = getAuth(app);
+  const user = await auth.getUser(request.auth.uid);
+  await auth.setCustomUserClaims(request.auth.uid, {
+    ...(user.customClaims || {}),
+    superAdmin: true,
+    role: 'SUPER_ADMIN',
+  });
 }
+
+exports.syncSuperAdminClaim = onCall({ region: REGION }, async (request) => {
+  await requireSuperAdmin(request);
+  return { ok: true, superAdmin: true };
+});
 
 function validateReleaseDetails(data) {
   const versionName = typeof data.versionName === 'string' ? data.versionName.trim() : '';
