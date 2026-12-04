@@ -8,12 +8,15 @@ import {
 } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
+  type DocumentData,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
 import {
   getDownloadURL,
@@ -89,6 +92,7 @@ function createDb(): Firestore {
       return initializeFirestore(
         app,
         {
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
@@ -104,6 +108,26 @@ function createDb(): Firestore {
 }
 
 export const db = createDb();
+
+/** Read a signed-in user's public profile. A missing profile is a normal null result. */
+export async function getUserProfile(uid: string): Promise<DocumentSnapshot<DocumentData> | null> {
+  if (!uid || uid.trim().length === 0) {
+    throw new Error('getUserProfile requires a non-empty Firebase UID.');
+  }
+  try {
+    const snapshot = await getDoc(doc(db, 'users', uid));
+    return snapshot.exists() ? snapshot : null;
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : 'unknown';
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('[ApnaSchool] getUserProfile failed', { uid, code, message, error });
+    throw error;
+  }
+}
+
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -157,6 +181,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  errorCode?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -179,6 +204,10 @@ export function handleFirestoreError(
 ): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    errorCode:
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : undefined,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -194,7 +223,7 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('[ApnaSchool] Firestore operation failed', { ...errInfo, originalError: error });
   throw new Error(JSON.stringify(errInfo));
 }
 
