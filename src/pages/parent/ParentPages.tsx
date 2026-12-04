@@ -594,7 +594,6 @@ export const ParentPages: React.FC<ParentPagesProps> = ({
     };
 
     return (
-      <div className="space-y-4">\n        {childSwitcher}
       <div className="space-y-4">
         {childSwitcher}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg">
