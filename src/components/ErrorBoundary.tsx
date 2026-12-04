@@ -19,6 +19,10 @@ export class ErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[ApnaSchool] Unhandled application error', { error, componentStack: info.componentStack });
+  }
+
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let message = error.message || 'An unexpected error occurred.';
     let detail: string | undefined;
@@ -29,10 +33,12 @@ export class ErrorBoundary extends React.Component<
           message = 'Daily Firestore read/write quota reached. Please try again tomorrow or upgrade your Firebase plan.';
         } else if (parsed.error.includes('Missing or insufficient permissions')) {
           message = 'Permission denied for this database operation. Please ensure your account is verified and has access to this campus.';
+        } else if (/\\binternal\\b|unavailable|deadline-exceeded|network/i.test(parsed.error)) {
+          message = 'We could not connect to the school database. Check your internet connection and try again.';
         } else {
-          message = parsed.error;
+          message = 'The database request could not be completed. Please try again. If this continues, contact your administrator.';
         }
-        detail = `Operation: ${parsed.operationType} · Path: ${parsed.path || 'unknown'}`;
+        detail = `Operation: ${parsed.operationType} · Path: ${parsed.path || 'unknown'}${parsed.errorCode ? ` · Code: ${parsed.errorCode}` : ''}`;
       }
     } catch {
       // plain error message
@@ -72,7 +78,7 @@ export class ErrorBoundary extends React.Component<
                 className={`flex-1 ${BUTTON_VARIANTS.primary}`}
               >
                 <RotateCcw className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
-                <span>Reload ApnaSchool</span>
+                <span>Try Again</span>
               </button>
             </div>
           </div>
