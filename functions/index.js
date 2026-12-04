@@ -7,7 +7,7 @@ const { getStorage } = require('firebase-admin/storage');
 const { HttpsError, onCall, onRequest } = require('firebase-functions/v2/https');
 
 const REGION = 'us-central1';
-const DATABASE_ID = 'ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea';
+const DATABASE_ID = 'apna-school-910a2';
 const APK_CONTENT_TYPE = 'application/vnd.android.package-archive';
 const MAX_APK_SIZE_BYTES = 500 * 1024 * 1024;
 const DEFAULT_STORAGE_BUCKET = 'effective-quanta-r91ww.firebasestorage.app';
