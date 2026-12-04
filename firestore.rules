@@ -704,8 +704,10 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn() && (
-        isOwner(userId) || isSuperAdmin() || isPrincipalOf(existing().schoolId)
+      // A signed-in user can always read their own profile, including a missing doc check.
+      allow get: if isOwner(userId) || (
+        isValidId(userId) && isSignedIn() &&
+        (isSuperAdmin() || isPrincipalOf(existing().schoolId))
       );
       allow list: if isVerifiedUser() && (
         isBootstrappedSuperAdmin() ||
