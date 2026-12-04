@@ -14,7 +14,7 @@
   ],
   "firestore": [
     {
-      "database": "apna-school-910a",
+      "database": "apna-school-910a2",
       "rules": "firestore.rules",
       "indexes": "firestore.indexes.json"
     }
