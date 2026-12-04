@@ -11,9 +11,12 @@ import {
   CheckCircle2,
   UserCheck,
   Plus,
+  AlertCircle,
+  Fingerprint,
 } from 'lucide-react';
+import { ApkManagementPage } from './ApkManagementPage';
 import { formatFirestoreErrorMessage } from '../../lib/firebase';
-import { useSchool } from '../../context/SchoolContext';
+import { PasswordResetResult, useSchool } from '../../context/SchoolContext';
 import {
   AnimatedCounter,
   AutoCredentialBox,
@@ -37,12 +40,16 @@ interface SuperAdminPagesProps {
   activePage: SuperAdminPage;
   onNavigate: (page: SuperAdminPage) => void;
   isMobileView?: boolean;
+  onOpenBiometric?: () => void;
+  biometricEnabled?: boolean;
 }
 
 export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
   activePage,
   onNavigate,
   isMobileView = false,
+  onOpenBiometric,
+  biometricEnabled = false,
 }) => {
   const {
     schools,
@@ -55,6 +62,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
     toggleSchoolStatus,
     markSchoolBillingPaid,
     addAutoUser,
+    toggleUserStatus,
     previewNextCredentials,
     approvePasswordReset,
     directResetUserPassword,
@@ -84,7 +92,10 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
   const [createdPrincipal, setCreatedPrincipal] = useState<{ id: string; password: string; name: string } | null>(null);
   const nextPriPreview = previewNextCredentials(UserRole.PRINCIPAL);
 
-  const [resetResult, setResetResult] = useState<{ userId: string; newPassword: string } | null>(null);
+  const [resetResult, setResetResult] = useState<PasswordResetResult | null>(null);
+  const [schoolsLimit, setSchoolsLimit] = useState(25);
+  const [principalsLimit, setPrincipalsLimit] = useState(25);
+  const [logsLimit, setLogsLimit] = useState(25);
 
   const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeBody, setNoticeBody] = useState('');
@@ -376,7 +387,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
             </div>
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
-              {filteredSchools.map((s, idx) => {
+              {filteredSchools.slice(0, schoolsLimit).map((s, idx) => {
                 const statusMeta = getGeneralStatusMeta(s.status);
                 const StatusIcon = statusMeta.icon;
                 return (
@@ -426,7 +437,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                  {filteredSchools.map((s) => {
+                  {filteredSchools.slice(0, schoolsLimit).map((s) => {
                     const statusMeta = getGeneralStatusMeta(s.status);
                     const StatusIcon = statusMeta.icon;
                     return (
@@ -467,6 +478,18 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
               </table>
             </div>
           )}
+
+          {filteredSchools.length > schoolsLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setSchoolsLimit((prev) => prev + 25)}
+                className={BUTTON_VARIANTS.outlineCompact}
+              >
+                Show more (+25)
+              </button>
+            </div>
+          )}
         </div>
         <SuccessPopup open={popup.open} title={popup.title} message={popup.message} onClose={() => setPopup({ ...popup, open: false })} />
       </div>
@@ -479,7 +502,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
       e.preventDefault();
       const targetSchool = priSchoolId || schools[0]?.id;
       if (!priName.trim() || !targetSchool) {
-        setActionError('Please register a school first before creating a Principal invite.');
+        setActionError('Please register a school first before creating a Principal account.');
         return;
       }
       setBusy(true);
@@ -496,8 +519,8 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
         setPriPhone('');
         setPopup({
           open: true,
-          title: 'Principal Invite Created',
-          message: `Campus ID ${created.id} with activation code ${created.password} is ready.`,
+          title: 'Principal Account Created',
+          message: `User ID ${created.id} and temporary password ${created.password} are ready. Share these credentials securely for first login.`,
         });
       } catch (err) {
         setActionError(formatFirestoreErrorMessage(err));
@@ -520,7 +543,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
             <div>
               <h2 className={TYPE.sectionTitle}>Add New Principal</h2>
               <p className={TYPE.helper}>
-                Principal ID (PRI-00X) and Password (PRI-XXXX) are generated automatically
+                Principal ID (PRI-0001) and temporary password are generated automatically
               </p>
             </div>
           </div>
@@ -587,7 +610,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                 disabled={busy || schools.length === 0}
                 className={`${isMobileView ? 'w-full' : ''} ${BUTTON_VARIANTS.primary}`}
               >
-                {busy ? 'Creating' : 'Create Principal Invite'}
+                {busy ? 'Creating' : 'Create Principal Account'}
               </PressButton>
             </div>
           </form>
@@ -601,20 +624,47 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
             </div>
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
-              {principals.map((p, idx) => {
+              {principals.slice(0, principalsLimit).map((p, idx) => {
                 const sch = schools.find((s) => s.id === p.schoolId);
+                const isSuspended = p.status === 'Suspended' || p.active === false;
+                const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                const statusMeta = getGeneralStatusMeta(statusLabel);
+                const StatusIcon = statusMeta.icon;
                 return (
-                  <StaggerListItem key={p.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                  <StaggerListItem key={p.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-semibold text-[#0F2A44] truncate">{p.name}</div>
                       <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{p.id}</span>
                     </div>
-                    <div className="text-xs text-[#64748B]">{sch?.name || p.schoolId}</div>
-                    <div className="flex items-center justify-between pt-1 text-xs">
-                      <span className="font-mono bg-[#F6F8FB] px-2 py-0.5 rounded-md text-[#0F2A44]">
-                        PW: {p.password}
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                      <span className="truncate">{sch?.name || p.schoolId}</span>
+                      <span className={`inline-flex items-center gap-1 font-medium shrink-0 ${statusMeta.badgeClass}`}>
+                        <StatusIcon className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                        <span>{statusLabel}</span>
                       </span>
-                      <span className="font-mono text-[#64748B] tabular-nums">{p.createdAt}</span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 text-xs gap-2">
+                      <span className="font-mono bg-[#F6F8FB] px-2 py-0.5 rounded-md text-[#0F2A44] truncate">
+                        {p.password === 'Changed by user' ? 'Changed by user' : `Temp PW: ${p.password}`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setActionError('');
+                          try {
+                            await toggleUserStatus(p.id);
+                          } catch (err) {
+                            setActionError(formatFirestoreErrorMessage(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className={BUTTON_VARIANTS.outlineCompact}
+                      >
+                        {isSuspended ? 'Activate' : 'Suspend'}
+                      </button>
                     </div>
                   </StaggerListItem>
                 );
@@ -629,24 +679,68 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                     <th scope="col" className="py-3 px-4">Principal Name</th>
                     <th scope="col" className="py-3 px-4">Assigned School</th>
                     <th scope="col" className="py-3 px-4">Password</th>
-                    <th scope="col" className="py-3 pl-4 text-right">Created</th>
+                    <th scope="col" className="py-3 px-4">Status</th>
+                    <th scope="col" className="py-3 px-4">Created</th>
+                    <th scope="col" className="py-3 pl-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                  {principals.map((p) => {
+                  {principals.slice(0, principalsLimit).map((p) => {
                     const sch = schools.find((s) => s.id === p.schoolId);
+                    const isSuspended = p.status === 'Suspended' || p.active === false;
+                    const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                    const statusMeta = getGeneralStatusMeta(statusLabel);
+                    const StatusIcon = statusMeta.icon;
                     return (
                       <tr key={p.id}>
                         <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{p.id}</td>
                         <td className="py-3 px-4 font-semibold text-[#0F2A44]">{p.name}</td>
                         <td className="py-3 px-4 text-[#475569]">{sch?.name || p.schoolId}</td>
-                        <td className="py-3 px-4 font-mono text-[#0F2A44]">{p.password}</td>
-                        <td className="py-3 pl-4 text-right font-mono text-xs text-[#64748B] tabular-nums">{p.createdAt}</td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">{p.password}</td>
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
+                            <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                            <span>{statusLabel}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#64748B] tabular-nums">{p.createdAt}</td>
+                        <td className="py-3 pl-4 text-right">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              setActionError('');
+                              try {
+                                await toggleUserStatus(p.id);
+                              } catch (err) {
+                                setActionError(formatFirestoreErrorMessage(err));
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                            className={BUTTON_VARIANTS.outlineCompact}
+                          >
+                            {isSuspended ? 'Activate' : 'Suspend'}
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {principals.length > principalsLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setPrincipalsLimit((prev) => prev + 25)}
+                className={BUTTON_VARIANTS.outlineCompact}
+              >
+                Show more (+25)
+              </button>
             </div>
           )}
         </div>
@@ -806,14 +900,81 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
   if (activePage === 'sa-resets') {
     const saRequests = resetRequests.filter((r) => r.authorityRole === UserRole.SUPER_ADMIN);
 
+    const handleResolveReset = async (reqId: string) => {
+      if (busy) return;
+      setBusy(true);
+      setActionError('');
+      try {
+        const res = await approvePasswordReset(reqId);
+        if (res) {
+          setResetResult(res);
+          setPopup({
+            open: true,
+            title: res.requiresBlazeAdminSdk
+              ? 'Password Reset Requires Blaze Admin SDK'
+              : 'Temporary Password Retrieved',
+            message:
+              res.message ||
+              `Temporary password ${res.newPassword} is active for ${res.userId}.`,
+          });
+        }
+      } catch (err) {
+        setActionError(formatFirestoreErrorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const handleDirectReset = async (principalId: string) => {
+      if (busy) return;
+      setBusy(true);
+      setActionError('');
+      try {
+        const res = await directResetUserPassword(principalId);
+        if (res) {
+          setResetResult(res);
+          if (res.requiresBlazeAdminSdk) {
+            setPopup({
+              open: true,
+              title: 'Password Reset Notice',
+              message:
+                res.message ||
+                `Account ${res.userId} already set a personal password. Direct password reset requires Firebase Blaze Cloud Function.`,
+            });
+          }
+        }
+      } catch (err) {
+        setActionError(formatFirestoreErrorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+
     return (
       <div className={isMobileView ? 'space-y-4' : 'space-y-6'}>
-        {resetResult && (
+        {actionError && <p role="alert" className="text-xs font-medium text-[#DC2626]">{actionError}</p>}
+
+        {resetResult && resetResult.newPassword && !resetResult.requiresBlazeAdminSdk && (
           <AutoCredentialBox
             userId={resetResult.userId}
             password={resetResult.newPassword}
-            label={`Password Reset Completed for ${resetResult.userId}`}
+            label={`Initial Temporary Password for ${resetResult.userId}`}
           />
+        )}
+
+        {resetResult && (!resetResult.newPassword || resetResult.requiresBlazeAdminSdk) && (
+          <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-4 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" strokeWidth={ICON_STROKE_WIDTH} />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#0F2A44]">
+                Credential Lookup: {resetResult.userId}
+              </div>
+              <p className="text-xs text-[#475569] mt-1 leading-relaxed">
+                {resetResult.message ||
+                  'This account has already changed its password. Resetting an active password server-side requires deploying the Blaze-plan Cloud Function (adminResetUserPassword).'}
+              </p>
+            </div>
+          </div>
         )}
 
         <div className={`${SURFACES.card} ${cardPad}`}>
@@ -822,7 +983,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
             <span>Principal Password Reset Queue</span>
           </h2>
           <p className={`${TYPE.helper} mb-4`}>
-            Approve incoming Principal reset requests or issue a fresh auto-generated password directly.
+            Resolve incoming Principal reset tickets, look up unclaimed temporary passwords, or trigger Blaze Admin reset when deployed.
           </p>
 
           {saRequests.length === 0 ? (
@@ -859,20 +1020,11 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                     {req.status === 'Pending' ? (
                       <PressButton
                         type="button"
-                        onClick={async () => {
-                          const res = await approvePasswordReset(req.id);
-                          if (res) {
-                            setResetResult(res);
-                            setPopup({
-                              open: true,
-                              title: 'Activation Code Issued',
-                              message: `New activation code ${res.newPassword} assigned to ${res.userId}.`,
-                            });
-                          }
-                        }}
+                        disabled={busy}
+                        onClick={() => handleResolveReset(req.id)}
                         className={`${isMobileView ? 'w-full' : ''} ${BUTTON_VARIANTS.primaryCompact}`}
                       >
-                        Generate New Code
+                        Resolve Reset
                       </PressButton>
                     ) : (
                       <div className="text-xs font-mono font-medium text-[#15803D]">
@@ -887,10 +1039,10 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
         </div>
 
         <div className={`${SURFACES.card} ${cardPad}`}>
-          <h3 className={`${TYPE.sectionTitle} mb-4`}>Direct Principal Reset</h3>
+          <h3 className={`${TYPE.sectionTitle} mb-4`}>Principal Credential Lookup &amp; Reset</h3>
           {principals.length === 0 ? (
             <div className={`${SURFACES.subCard} py-6 px-4 text-center text-xs text-[#64748B]`}>
-              No Principals available for direct reset.
+              No Principals available for reset.
             </div>
           ) : (
             <div className={`grid gap-3 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'}`}>
@@ -905,13 +1057,11 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const res = await directResetUserPassword(p.id);
-                      if (res) setResetResult(res);
-                    }}
+                    disabled={busy}
+                    onClick={() => handleDirectReset(p.id)}
                     className={BUTTON_VARIANTS.outlineCompact}
                   >
-                    Reset
+                    Lookup / Reset
                   </button>
                 </div>
               ))}
@@ -1070,7 +1220,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
           </div>
         ) : isMobileView ? (
           <div className="divide-y divide-[#0F2A44]/[0.08]">
-            {filteredLogs.map((log, idx) => (
+            {filteredLogs.slice(0, logsLimit).map((log, idx) => (
               <StaggerListItem key={log.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#0F2A44]">{log.actorName}</span>
@@ -1094,7 +1244,7 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                {filteredLogs.map((log) => (
+                {filteredLogs.slice(0, logsLimit).map((log) => (
                   <tr key={log.id}>
                     <td className="py-3 pr-4">
                       <span className="font-semibold text-[#0F2A44]">{log.actorName}</span>
@@ -1111,8 +1261,24 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
             </table>
           </div>
         )}
+
+        {filteredLogs.length > logsLimit && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setLogsLimit((prev) => prev + 25)}
+              className={BUTTON_VARIANTS.outlineCompact}
+            >
+              Show more (+25)
+            </button>
+          </div>
+        )}
       </div>
     );
+  }
+
+  if (activePage === 'sa-apk') {
+    return <ApkManagementPage isMobileView={isMobileView} />;
   }
 
   // 8. PLATFORM SETTINGS
@@ -1159,6 +1325,34 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
               <span>Enabled</span>
             </span>
           </div>
+
+          {onOpenBiometric && (
+            <div className={`${SURFACES.subCard} p-4 flex flex-wrap items-center justify-between gap-3`}>
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center shrink-0">
+                  <Fingerprint className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-[#0F2A44]">
+                    Mobile Fingerprint & App Lock
+                  </div>
+                  <div className="text-xs text-[#64748B]">
+                    {biometricEnabled
+                      ? 'Fingerprint unlock & 1-tap sign-in active on this device'
+                      : 'Protect app opening & enable 1-tap fingerprint sign-in on mobile'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenBiometric}
+                className={`${BUTTON_VARIANTS.outlineCompact} whitespace-nowrap`}
+              >
+                <Fingerprint className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                <span>{biometricEnabled ? 'Manage Fingerprint' : 'Enable Fingerprint'}</span>
+              </button>
+            </div>
+          )}
 
           {actionError && <p role="alert" className="text-xs font-medium text-[#DC2626]">{actionError}</p>}
 

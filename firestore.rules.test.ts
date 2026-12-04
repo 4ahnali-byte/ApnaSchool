@@ -16,11 +16,20 @@ export interface EvalResult {
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
-const SUPER_ADMIN_EMAIL = 'fazianali793@gmail.com';
+const SUPER_ADMIN_EMAILS = [
+  'fazianali793@gmail.com',
+  'adilzafar4166@gmail.com',
+  'fa7289480@gmail.com',
+];
+const SUPER_ADMIN_EMAIL = SUPER_ADMIN_EMAILS[0];
 const REQUEST_TIME_TOKEN = '__SERVER_TIMESTAMP__';
 
 export function isValidId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && VALID_ID_REGEX.test(id);
+}
+
+export function isSignedIn(auth: AuthContext | null): boolean {
+  return Boolean(auth && auth.uid);
 }
 
 export function isVerifiedUser(auth: AuthContext | null): boolean {
@@ -28,7 +37,16 @@ export function isVerifiedUser(auth: AuthContext | null): boolean {
 }
 
 export function isBootstrappedSuperAdmin(auth: AuthContext | null): boolean {
-  return isVerifiedUser(auth) && auth!.email === SUPER_ADMIN_EMAIL;
+  return isVerifiedUser(auth) && SUPER_ADMIN_EMAILS.includes(auth!.email);
+}
+
+export function isActiveUserDoc(
+  auth: AuthContext | null,
+  userDoc: { status?: string; active?: boolean } | null
+): boolean {
+  if (isBootstrappedSuperAdmin(auth)) return true;
+  if (!isSignedIn(auth) || !userDoc) return false;
+  return userDoc.status === 'Active' && (userDoc.active === undefined || userDoc.active === true);
 }
 
 function hasAllKeys(obj: Record<string, unknown>, keys: string[]): boolean {
@@ -52,9 +70,10 @@ function affectedKeys(
 export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult }[] {
   const cases: { name: string; run: () => EvalResult }[] = [
     {
-      name: '1. Privilege Escalation on User Creation (self-assigned SUPER_ADMIN)',
+      name: '1. Privilege Escalation & Self-Signup Attempt on User Creation',
       run: () => {
-        const auth: AuthContext = { uid: 'attackerUid', email: 'mallory@test.edu', emailVerified: true };
+        const auth: AuthContext = { uid: 'attackerUid', email: 'mallory@test.edu', emailVerified: false };
+        const actorRole: string = 'STUDENT';
         const payload = {
           uid: 'attackerUid',
           id: 'SUP-999',
@@ -66,10 +85,16 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
           updatedAt: REQUEST_TIME_TOKEN,
         };
         const allowed =
-          isVerifiedUser(auth) &&
-          (isBootstrappedSuperAdmin(auth) || payload.role !== 'SUPER_ADMIN') &&
-          payload.role !== 'PRINCIPAL';
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Self-assigned privileged role blocked' };
+          isSignedIn(auth) &&
+          (isBootstrappedSuperAdmin(auth) ||
+            actorRole === 'SUPER_ADMIN' ||
+            (actorRole === 'PRINCIPAL' && ['TEACHER', 'STUDENT', 'PARENT'].includes(payload.role)));
+        return {
+          allowed,
+          reason: allowed
+            ? 'Unexpectedly allowed'
+            : 'PERMISSION_DENIED: Public self-signup & self-assigned privileged roles blocked',
+        };
       },
     },
     {
@@ -80,7 +105,10 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
         const changed = affectedKeys(incoming, existing);
         const allowedKeys = ['name', 'avatarUrl', 'mustChangePassword', 'updatedAt'];
         const allowed = changed.every((k) => allowedKeys.includes(k));
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Ghost keys role/isVerified blocked' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Ghost keys role/isVerified blocked',
+        };
       },
     },
     {
@@ -88,44 +116,61 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       run: () => {
         const auth: AuthContext = { uid: 'spoof', email: SUPER_ADMIN_EMAIL, emailVerified: false };
         const allowed = isBootstrappedSuperAdmin(auth);
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: email_verified=false rejected' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: email_verified=false rejected',
+        };
       },
     },
     {
       name: '4. Cross-Tenant School Tampering (SCH-001 principal writes to SCH-002)',
       run: () => {
-        const auth: AuthContext = { uid: 'pri-1', email: 'pri1@school.edu', emailVerified: true };
+        const auth: AuthContext = { uid: 'pri-1', email: 'pri-0001@sch-001.apnaschool.app', emailVerified: false };
+        const principalUserDoc = { role: 'PRINCIPAL', schoolId: 'SCH-001', status: 'Active', active: true };
         const school2 = { id: 'SCH-002', principalUid: 'pri-2' };
-        const allowed = isVerifiedUser(auth) && school2.principalUid === auth.uid;
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Cross-school principal mismatch' };
+        const allowed =
+          isActiveUserDoc(auth, principalUserDoc) &&
+          (school2.principalUid === auth.uid || principalUserDoc.schoolId === school2.id);
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Cross-school principal mismatch',
+        };
       },
     },
     {
       name: '5. PII Snooping Across Users (/users/{victim}/private/info)',
       run: () => {
-        const auth: AuthContext = { uid: 'teacher-1', email: 'tch@school.edu', emailVerified: true };
+        const auth: AuthContext = { uid: 'teacher-1', email: 'tch-0001@sch-001.apnaschool.app', emailVerified: false };
         const targetUserId = 'student-victim';
-        const allowed = isVerifiedUser(auth) && (auth.uid === targetUserId || isBootstrappedSuperAdmin(auth));
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Non-owner private PII read blocked' };
+        const allowed = isSignedIn(auth) && (auth.uid === targetUserId || isBootstrappedSuperAdmin(auth));
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Non-owner private PII read blocked',
+        };
       },
     },
     {
-      name: '6. Blanket Unfiltered List Query Scraping (students without role scoping)',
+      name: '6. Blanket Unfiltered List Scraping (students & authLookup)',
       run: () => {
-        const auth: AuthContext = { uid: 'outsider-uid', email: 'outsider@mail.com', emailVerified: true };
+        const auth: AuthContext = { uid: 'outsider-uid', email: 'outsider@mail.com', emailVerified: false };
         const studentDoc = {
           principalUid: 'pri-1',
           studentUid: 'std-1',
           teacherUids: ['tch-1'],
           parentUids: ['prt-1'],
         };
-        const allowed =
+        const studentsListAllowed =
           isBootstrappedSuperAdmin(auth) ||
           studentDoc.principalUid === auth.uid ||
           studentDoc.studentUid === auth.uid ||
           studentDoc.teacherUids.includes(auth.uid) ||
           studentDoc.parentUids.includes(auth.uid);
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Unscoped list query rejected' };
+        const authLookupListAllowed = false;
+        const allowed = studentsListAllowed || authLookupListAllowed;
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Unscoped list query & authLookup list rejected',
+        };
       },
     },
     {
@@ -133,19 +178,22 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       run: () => {
         const poisonedId = '../admins/' + 'x'.repeat(200);
         const allowed = isValidId(poisonedId);
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Invalid document ID format/length' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Invalid document ID format/length',
+        };
       },
     },
     {
-      name: '8. Enrollment Hijack With Invalid Activation Hash',
+      name: '8. Suspended User Write Attempt (active=false / status=Suspended)',
       run: () => {
-        const existing = { claimStatus: 'Unclaimed', activationHash: 'a'.repeat(64) };
-        const incoming = { claimStatus: 'Claimed', claimedByUid: 'attacker', claimedHash: '0'.repeat(64) };
-        const allowed =
-          existing.claimStatus === 'Unclaimed' &&
-          incoming.claimStatus === 'Claimed' &&
-          incoming.claimedHash === existing.activationHash;
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: SHA-256 activationHash mismatch' };
+        const auth: AuthContext = { uid: 'tch-suspended', email: 'tch-0002@sch-001.apnaschool.app', emailVerified: false };
+        const userDoc = { status: 'Suspended', active: false };
+        const allowed = isActiveUserDoc(auth, userDoc);
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Suspended user blocked by isActiveUser()',
+        };
       },
     },
     {
@@ -157,7 +205,10 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
         const allowed =
           existing.status !== 'Paid' &&
           changed.every((k) => ['status', 'paidAt', 'updatedAt'].includes(k));
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Paid fee locked & amount immutable' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Paid fee locked & amount immutable',
+        };
       },
     },
     {
@@ -165,7 +216,10 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
       run: () => {
         const payload = { createdAt: '2020-01-01T00:00:00Z', updatedAt: '2020-01-01T00:00:00Z' };
         const allowed = payload.createdAt === REQUEST_TIME_TOKEN && payload.updatedAt === REQUEST_TIME_TOKEN;
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Must equal request.time' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Must equal request.time',
+        };
       },
     },
     {
@@ -176,7 +230,10 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
           description: 'D'.repeat(5000),
         };
         const allowed = payload.title.length <= 160 && payload.description.length <= 2000;
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Field maxLength exceeded' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Field maxLength exceeded',
+        };
       },
     },
     {
@@ -218,17 +275,19 @@ export function evaluateDirtyDozenPayloads(): { name: string; result: EvalResult
     {
       name: '12. Unauthorized Marks Modification by Student',
       run: () => {
-        const auth: AuthContext = { uid: 'std-1', email: 'std1@school.edu', emailVerified: true };
+        const auth: AuthContext = { uid: 'std-1', email: 'std-0001@sch-001.apnaschool.app', emailVerified: false };
         const actorRole: string = 'STUDENT';
         const allowed =
-          isVerifiedUser(auth) &&
+          isSignedIn(auth) &&
           (actorRole === 'PRINCIPAL' || actorRole === 'TEACHER' || isBootstrappedSuperAdmin(auth));
-        return { allowed, reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Only educator/principal may write results' };
+        return {
+          allowed,
+          reason: allowed ? 'Unexpectedly allowed' : 'PERMISSION_DENIED: Only educator/principal may write results',
+        };
       },
     },
   ];
 
-  // Validate key integrity helper sanity
   void hasAllKeys({ a: 1 }, ['a']);
   void hasOnlyKeys({ a: 1 }, ['a']);
 

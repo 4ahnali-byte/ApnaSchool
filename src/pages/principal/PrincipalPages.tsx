@@ -12,10 +12,12 @@ import {
   AlertCircle,
   Clock,
   Plus,
+  Trash2,
+  Pencil,
 } from 'lucide-react';
 import { formatFirestoreErrorMessage } from '../../lib/firebase';
 import { todayIsoDate } from '../../lib/validation';
-import { useSchool } from '../../context/SchoolContext';
+import { PasswordResetResult, useSchool } from '../../context/SchoolContext';
 import {
   AnimatedCounter,
   AutoCredentialBox,
@@ -35,7 +37,7 @@ import {
   SURFACES,
   TYPE,
 } from '../../theme/designTokens';
-import { PrincipalPage, TimetableSlot, UserRole } from '../../types';
+import { PrincipalPage, TimetableSlot, UserAccount, UserRole } from '../../types';
 
 interface PrincipalPagesProps {
   activePage: PrincipalPage;
@@ -59,11 +61,13 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
     schools,
     users,
     classes,
+    subjects,
     timetable,
     attendance,
     teacherAttendance,
     salaries,
     homework,
+    exams,
     marks,
     fees,
     notices,
@@ -73,9 +77,17 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
     saveTeacherSalary,
     markSalaryPaid,
     updateParentChildren,
+    toggleUserStatus,
+    updateMemberDetails,
     previewNextCredentials,
     addClassRoom,
+    addSubject,
+    deleteSubject,
     addTimetableSlot,
+    deleteTimetableSlot,
+    addExam,
+    toggleExamStatus,
+    deleteExam,
     payFeeChallan,
     createFeeChallan,
     addNotice,
@@ -144,13 +156,32 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [salaryAbsentRate, setSalaryAbsentRate] = useState(0);
   const [homeworkClassFilter, setHomeworkClassFilter] = useState('All');
   const [homeworkTeacherFilter, setHomeworkTeacherFilter] = useState('All');
+  const [prtExtraChildIds, setPrtExtraChildIds] = useState<string[]>([]);
   const [createdPrt, setCreatedPrt] = useState<{ id: string; password: string; name: string } | null>(null);
+
+  // Edit Member state
+  const [editingMember, setEditingMember] = useState<UserAccount | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editSubject, setEditSubject] = useState('');
+  const [editClassName, setEditClassName] = useState('');
+  const [editRollNumber, setEditRollNumber] = useState('');
+  const [editLinkedStudentIds, setEditLinkedStudentIds] = useState<string[]>([]);
+
+  // Pagination state
+  const [studentsLimit, setStudentsLimit] = useState(25);
+  const [feesLimit, setFeesLimit] = useState(25);
 
   // Classes & Timetable state
   const [clsName, setClsName] = useState('');
   const [clsRoom, setClsRoom] = useState('');
   const [clsTeacherId, setClsTeacherId] = useState('');
   const [selectedTimetableClass, setSelectedTimetableClass] = useState('');
+
+  // Subjects state
+  const [subName, setSubName] = useState('');
+  const [subCode, setSubCode] = useState('');
+  const [subClassName, setSubClassName] = useState('');
+  const [subTeacherId, setSubTeacherId] = useState('');
 
   // Add Timetable Slot state
   const [ttDay, setTtDay] = useState<TimetableSlot['day']>('Mon');
@@ -159,6 +190,13 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [ttSubject, setTtSubject] = useState('');
   const [ttTeacherId, setTtTeacherId] = useState('');
   const [ttRoom, setTtRoom] = useState('');
+
+  // Exams state
+  const [examName, setExamName] = useState('');
+  const [examClassName, setExamClassName] = useState('');
+  const [examSubject, setExamSubject] = useState('');
+  const [examDate, setExamDate] = useState(todayIsoDate);
+  const [examTotalMarks, setExamTotalMarks] = useState(100);
 
   // Fees state
   const [feeStudentId, setFeeStudentId] = useState('');
@@ -172,7 +210,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeBody, setNoticeBody] = useState('');
   const [noticeAudience, setNoticeAudience] = useState<'All' | 'Teachers' | 'Students' | 'Parents'>('All');
-  const [resetBox, setResetBox] = useState<{ userId: string; newPassword: string } | null>(null);
+  const [resetBox, setResetBox] = useState<PasswordResetResult | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -188,8 +226,10 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       if (!tchClass) setTchClass(classes[0].name);
       if (!stdClass) setStdClass(classes[0].name);
       if (!selectedTimetableClass) setSelectedTimetableClass(classes[0].name);
+      if (!subClassName) setSubClassName(classes[0].name);
+      if (!examClassName) setExamClassName(classes[0].name);
     }
-  }, [classes, tchClass, stdClass, selectedTimetableClass]);
+  }, [classes, tchClass, stdClass, selectedTimetableClass, subClassName, examClassName]);
 
   useEffect(() => {
     if (students.length > 0) {
@@ -214,19 +254,25 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       if (!ttTeacherId || !teachers.some((t) => t.id === ttTeacherId)) {
         setTtTeacherId(teachers[0].id);
       }
+      if (!subTeacherId || !teachers.some((t) => t.id === subTeacherId)) {
+        setSubTeacherId(teachers[0].id);
+      }
     } else {
       if (clsTeacherId) setClsTeacherId('');
       if (ttTeacherId) setTtTeacherId('');
+      if (subTeacherId) setSubTeacherId('');
     }
-  }, [teachers, clsTeacherId, ttTeacherId]);
+  }, [teachers, clsTeacherId, ttTeacherId, subTeacherId]);
 
   useEffect(() => {
     setStaffStatuses({});
   }, [staffDate]);
 
   // Clear stale action error when changing page
+  // Clear stale action error or edit dialog when changing page
   useEffect(() => {
     setActionError('');
+    setEditingMember(null);
   }, [activePage]);
 
   const cardPad = isMobileView ? SURFACES.cardPaddingMobile : SURFACES.cardPaddingDesktop;
@@ -241,11 +287,90 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
     </div>
   ) : null;
 
-  const formatMemberAccess = (claimStatus?: 'Unclaimed' | 'Claimed', pw?: string) => {
-    if (claimStatus === 'Claimed' || pw === 'Protected' || pw === 'Claimed') {
-      return 'Claimed';
+  const formatMemberAccess = (
+    mustChangePassword?: boolean,
+    pw?: string,
+    claimStatus?: 'Unclaimed' | 'Claimed'
+  ) => {
+    if (
+      mustChangePassword === false ||
+      claimStatus === 'Claimed' ||
+      pw === 'Changed by user' ||
+      pw === 'Protected' ||
+      pw === 'Claimed'
+    ) {
+      return 'Changed by user';
     }
     return pw || 'Pending';
+  };
+
+  const openMemberEdit = (member: UserAccount) => {
+    setEditingMember(member);
+    setEditName(member.name);
+    setEditSubject(member.subject || '');
+    setEditClassName(
+      member.role === UserRole.TEACHER
+        ? member.assignedClasses?.[0] || ''
+        : member.className || ''
+    );
+    setEditRollNumber(member.rollNumber || '');
+    setEditLinkedStudentIds(
+      member.linkedStudentIds?.length
+        ? member.linkedStudentIds
+        : member.linkedStudentId
+          ? [member.linkedStudentId]
+          : []
+    );
+  };
+
+  const handleToggleStatus = async (userId: string) => {
+    if (busy) return;
+    setActionError('');
+    setBusy(true);
+    try {
+      await toggleUserStatus(userId);
+    } catch (err) {
+      setActionError(formatFirestoreErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveMemberEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember || !editName.trim() || busy) return;
+    setActionError('');
+    setBusy(true);
+    try {
+      if (editingMember.role === UserRole.TEACHER) {
+        await updateMemberDetails(editingMember.id, {
+          name: editName.trim(),
+          subject: editSubject.trim(),
+          assignedClasses: editClassName ? [editClassName] : [],
+        });
+      } else if (editingMember.role === UserRole.STUDENT) {
+        await updateMemberDetails(editingMember.id, {
+          name: editName.trim(),
+          className: editClassName || 'Unassigned',
+          rollNumber: editRollNumber.trim(),
+        });
+      } else if (editingMember.role === UserRole.PARENT) {
+        await updateMemberDetails(editingMember.id, {
+          name: editName.trim(),
+          linkedStudentIds: editLinkedStudentIds,
+        });
+      }
+      setEditingMember(null);
+      setPopup({
+        open: true,
+        title: 'Member Updated',
+        message: `${editName.trim()} (${editingMember.id}) details saved.`,
+      });
+    } catch (err) {
+      setActionError(formatFirestoreErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   // 1. PRINCIPAL DASHBOARD
@@ -417,8 +542,8 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
         setTchPhone('');
         setPopup({
           open: true,
-          title: 'Teacher Invite Created',
-          message: `Share Campus ID ${created.id} & Code ${created.password} so ${created.name} can claim their Teacher Mobile App account.`,
+          title: 'Teacher Account Created',
+          message: `Share User ID ${created.id} & Temporary Password ${created.password} so ${created.name} can sign in to the Teacher Mobile App.`,
         });
       } catch (err) {
         setActionError(formatFirestoreErrorMessage(err));
@@ -436,7 +561,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <div>
               <h2 className={TYPE.sectionTitle}>Add New Teacher</h2>
               <p className={TYPE.helper}>
-                Teacher ID (TCH-00X) &amp; Activation Code (TCH-XXXX) are generated automatically
+                Teacher ID (TCH-0001) &amp; strong temporary password are generated automatically
               </p>
             </div>
           </div>
@@ -499,7 +624,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <AutoCredentialBox
               userId={displayCreds.id}
               password={displayCreds.password}
-              label={createdTch ? `Saved Teacher Activation Code (${createdTch.name})` : 'Auto-Generated Teacher Credentials'}
+              label={createdTch ? `Saved Teacher Credentials (${createdTch.name})` : 'Auto-Generated Teacher Credentials'}
             />
 
             <div className="flex justify-end">
@@ -514,6 +639,45 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
           </form>
         </div>
 
+        {editingMember?.role === UserRole.TEACHER && (
+          <form onSubmit={handleSaveMemberEdit} className={`${SURFACES.card} ${cardPad} space-y-3 border-[#2563EB]/30`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className={TYPE.sectionTitle}>Edit Teacher · {editingMember.id}</h3>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-xs font-medium text-[#64748B] hover:text-[#0F2A44] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className={`grid gap-3 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+              <div>
+                <label className={TYPE.label}>Full Name</label>
+                <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={CONTROLS.input} />
+              </div>
+              <div>
+                <label className={TYPE.label}>Subject</label>
+                <input value={editSubject} onChange={(e) => setEditSubject(e.target.value)} className={CONTROLS.input} />
+              </div>
+              <div>
+                <label className={TYPE.label}>Assigned Class</label>
+                <select value={editClassName} onChange={(e) => setEditClassName(e.target.value)} className={CONTROLS.select}>
+                  <option value="">Unassigned</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <PressButton type="submit" disabled={busy} className={BUTTON_VARIANTS.primaryCompact}>
+                {busy ? 'Saving' : 'Save Changes'}
+              </PressButton>
+            </div>
+          </form>
+        )}
+
         <div className={`${SURFACES.card} ${cardPad}`}>
           <h3 className={`${TYPE.sectionTitle} mb-4`}>Faculty Directory ({teachers.length})</h3>
           {teachers.length === 0 ? (
@@ -522,20 +686,40 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             </div>
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
-              {teachers.map((t, idx) => (
-                <StaggerListItem key={t.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#0F2A44] truncate">{t.name}</span>
-                    <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{t.id}</span>
-                  </div>
-                  <div className="text-xs text-[#64748B]">
-                    {t.subject || 'General'} · {t.assignedClasses?.length ? t.assignedClasses.join(', ') : 'Unassigned'}
-                  </div>
-                  <div className="pt-1 text-xs font-mono text-[#0F2A44]">
-                    Access: {formatMemberAccess(t.claimStatus, t.password)}
-                  </div>
-                </StaggerListItem>
-              ))}
+              {teachers.map((t, idx) => {
+                const isSuspended = t.status === 'Suspended' || t.active === false;
+                const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                const statusMeta = getGeneralStatusMeta(statusLabel);
+                const StatusIcon = statusMeta.icon;
+                return (
+                  <StaggerListItem key={t.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#0F2A44] truncate">{t.name}</span>
+                      <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{t.id}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                      <span>{t.subject || 'General'} · {t.assignedClasses?.length ? t.assignedClasses.join(', ') : 'Unassigned'}</span>
+                      <span className={`inline-flex items-center gap-1 font-medium shrink-0 ${statusMeta.badgeClass}`}>
+                        <StatusIcon className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                        <span>{statusLabel}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="font-mono text-[#0F2A44] truncate">
+                        PW: {formatMemberAccess(t.mustChangePassword, t.password, t.claimStatus)}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onClick={() => openMemberEdit(t)} className={BUTTON_VARIANTS.outlineCompact}>
+                          Edit
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => handleToggleStatus(t.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                          {isSuspended ? 'Activate' : 'Suspend'}
+                        </button>
+                      </div>
+                    </div>
+                  </StaggerListItem>
+                );
+              })}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -546,23 +730,48 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                     <th scope="col" className="py-3 px-4">Name</th>
                     <th scope="col" className="py-3 px-4">Subject</th>
                     <th scope="col" className="py-3 px-4">Assigned Classes</th>
-                    <th scope="col" className="py-3 pl-4">Activation Code / Status</th>
+                    <th scope="col" className="py-3 px-4">Password</th>
+                    <th scope="col" className="py-3 px-4">Status</th>
+                    <th scope="col" className="py-3 pl-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                  {teachers.map((t) => (
-                    <tr key={t.id}>
-                      <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{t.id}</td>
-                      <td className="py-3 px-4 font-semibold text-[#0F2A44]">{t.name}</td>
-                      <td className="py-3 px-4 text-[#475569]">{t.subject || 'General'}</td>
-                      <td className="py-3 px-4 text-[#475569]">
-                        {t.assignedClasses?.length ? t.assignedClasses.join(', ') : 'Unassigned'}
-                      </td>
-                      <td className="py-3 pl-4 font-mono text-[#0F2A44]">
-                        {formatMemberAccess(t.claimStatus, t.password)}
-                      </td>
-                    </tr>
-                  ))}
+                  {teachers.map((t) => {
+                    const isSuspended = t.status === 'Suspended' || t.active === false;
+                    const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                    const statusMeta = getGeneralStatusMeta(statusLabel);
+                    const StatusIcon = statusMeta.icon;
+                    return (
+                      <tr key={t.id}>
+                        <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{t.id}</td>
+                        <td className="py-3 px-4 font-semibold text-[#0F2A44]">{t.name}</td>
+                        <td className="py-3 px-4 text-[#475569]">{t.subject || 'General'}</td>
+                        <td className="py-3 px-4 text-[#475569]">
+                          {t.assignedClasses?.length ? t.assignedClasses.join(', ') : 'Unassigned'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">
+                          {formatMemberAccess(t.mustChangePassword, t.password, t.claimStatus)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
+                            <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                            <span>{statusLabel}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 pl-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button type="button" onClick={() => openMemberEdit(t)} className={BUTTON_VARIANTS.outlineCompact}>
+                              <Pencil className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                              <span>Edit</span>
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => handleToggleStatus(t.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                              {isSuspended ? 'Activate' : 'Suspend'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -597,7 +806,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
         setPopup({
           open: true,
           title: 'Student Enrolled',
-          message: `Share Campus ID ${created.id} & Code ${created.password} so ${created.name} can claim their Student Mobile App.`,
+          message: `Share User ID ${created.id} & Temporary Password ${created.password} so ${created.name} can sign in to the Student Mobile App.`,
         });
       } catch (err) {
         setActionError(formatFirestoreErrorMessage(err));
@@ -623,7 +832,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <div>
               <h2 className={TYPE.sectionTitle}>Enroll New Student</h2>
               <p className={TYPE.helper}>
-                Student ID (STD-00X) &amp; Activation Code (STD-XXXX) are generated automatically
+                Student ID (STD-0001) &amp; strong temporary password are generated automatically
               </p>
             </div>
           </div>
@@ -673,7 +882,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <AutoCredentialBox
               userId={displayCreds.id}
               password={displayCreds.password}
-              label={createdStd ? `Saved Student Activation Code (${createdStd.name})` : 'Auto-Generated Student Credentials'}
+              label={createdStd ? `Saved Student Credentials (${createdStd.name})` : 'Auto-Generated Student Credentials'}
             />
 
             <div className="flex justify-end">
@@ -687,6 +896,45 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             </div>
           </form>
         </div>
+
+        {editingMember?.role === UserRole.STUDENT && (
+          <form onSubmit={handleSaveMemberEdit} className={`${SURFACES.card} ${cardPad} space-y-3 border-[#2563EB]/30`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className={TYPE.sectionTitle}>Edit Student · {editingMember.id}</h3>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-xs font-medium text-[#64748B] hover:text-[#0F2A44] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className={`grid gap-3 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+              <div>
+                <label className={TYPE.label}>Full Name</label>
+                <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={CONTROLS.input} />
+              </div>
+              <div>
+                <label className={TYPE.label}>Class</label>
+                <select value={editClassName} onChange={(e) => setEditClassName(e.target.value)} className={CONTROLS.select}>
+                  <option value="Unassigned">Unassigned</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={TYPE.label}>Roll Number</label>
+                <input value={editRollNumber} onChange={(e) => setEditRollNumber(e.target.value)} className={CONTROLS.input} />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <PressButton type="submit" disabled={busy} className={BUTTON_VARIANTS.primaryCompact}>
+                {busy ? 'Saving' : 'Save Changes'}
+              </PressButton>
+            </div>
+          </form>
+        )}
 
         <div className={`${SURFACES.card} ${cardPad}`}>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -724,21 +972,40 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             </div>
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
-              {filteredStudents.map((s, idx) => (
-                <StaggerListItem key={s.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#0F2A44] truncate">{s.name}</span>
-                    <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{s.id}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-[#64748B]">
-                    <span>{s.className || 'Unassigned'} · Roll {s.rollNumber || '-'}</span>
-                    <span className="font-mono font-semibold text-[#15803D] tabular-nums">{s.attendancePercent ?? 0}%</span>
-                  </div>
-                  <div className="pt-1 text-xs font-mono text-[#0F2A44]">
-                    Access: {formatMemberAccess(s.claimStatus, s.password)}
-                  </div>
-                </StaggerListItem>
-              ))}
+              {filteredStudents.slice(0, studentsLimit).map((s, idx) => {
+                const isSuspended = s.status === 'Suspended' || s.active === false;
+                const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                const statusMeta = getGeneralStatusMeta(statusLabel);
+                const StatusIcon = statusMeta.icon;
+                return (
+                  <StaggerListItem key={s.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#0F2A44] truncate">{s.name}</span>
+                      <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{s.id}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-[#64748B]">
+                      <span>{s.className || 'Unassigned'} · Roll {s.rollNumber || '-'}</span>
+                      <span className={`inline-flex items-center gap-1 font-medium shrink-0 ${statusMeta.badgeClass}`}>
+                        <StatusIcon className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                        <span>{statusLabel}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="font-mono text-[#0F2A44] truncate">
+                        PW: {formatMemberAccess(s.mustChangePassword, s.password, s.claimStatus)}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onClick={() => openMemberEdit(s)} className={BUTTON_VARIANTS.outlineCompact}>
+                          Edit
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => handleToggleStatus(s.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                          {isSuspended ? 'Activate' : 'Suspend'}
+                        </button>
+                      </div>
+                    </div>
+                  </StaggerListItem>
+                );
+              })}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -749,27 +1016,60 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                     <th scope="col" className="py-3 px-4">Name</th>
                     <th scope="col" className="py-3 px-4">Class</th>
                     <th scope="col" className="py-3 px-4">Roll No</th>
-                    <th scope="col" className="py-3 px-4 text-right">Attendance</th>
-                    <th scope="col" className="py-3 pl-4">Activation Code / Status</th>
+                    <th scope="col" className="py-3 px-4">Password</th>
+                    <th scope="col" className="py-3 px-4">Status</th>
+                    <th scope="col" className="py-3 pl-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                  {filteredStudents.map((s) => (
-                    <tr key={s.id}>
-                      <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{s.id}</td>
-                      <td className="py-3 px-4 font-semibold text-[#0F2A44]">{s.name}</td>
-                      <td className="py-3 px-4 text-[#475569]">{s.className || 'Unassigned'}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#64748B]">{s.rollNumber || '-'}</td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-[#15803D] tabular-nums">
-                        {s.attendancePercent ?? 0}%
-                      </td>
-                      <td className="py-3 pl-4 font-mono text-[#0F2A44]">
-                        {formatMemberAccess(s.claimStatus, s.password)}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredStudents.slice(0, studentsLimit).map((s) => {
+                    const isSuspended = s.status === 'Suspended' || s.active === false;
+                    const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                    const statusMeta = getGeneralStatusMeta(statusLabel);
+                    const StatusIcon = statusMeta.icon;
+                    return (
+                      <tr key={s.id}>
+                        <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{s.id}</td>
+                        <td className="py-3 px-4 font-semibold text-[#0F2A44]">{s.name}</td>
+                        <td className="py-3 px-4 text-[#475569]">{s.className || 'Unassigned'}</td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#64748B]">{s.rollNumber || '-'}</td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">
+                          {formatMemberAccess(s.mustChangePassword, s.password, s.claimStatus)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
+                            <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                            <span>{statusLabel}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 pl-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button type="button" onClick={() => openMemberEdit(s)} className={BUTTON_VARIANTS.outlineCompact}>
+                              <Pencil className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                              <span>Edit</span>
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => handleToggleStatus(s.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                              {isSuspended ? 'Activate' : 'Suspend'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {filteredStudents.length > studentsLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setStudentsLimit((prev) => prev + 25)}
+                className={BUTTON_VARIANTS.outlineCompact}
+              >
+                Show more (+25)
+              </button>
             </div>
           )}
         </div>
@@ -789,21 +1089,25 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
       setActionError('');
       setBusy(true);
       try {
+        const linkedIds = Array.from(new Set([prtChildId, ...prtExtraChildIds].filter(Boolean)));
         const created = await addAutoUser({
           role: UserRole.PARENT,
           name: prtName,
           phone: prtPhone,
           linkedStudentId: prtChildIds[0] || prtChildId,
           linkedStudentIds: prtChildIds.length ? prtChildIds : [prtChildId],
+          linkedStudentId: prtChildId,
+          linkedStudentIds: linkedIds,
         });
         setCreatedPrt({ id: created.id, password: created.password, name: created.name });
         setPrtName('');
         setPrtPhone('');
         setPrtChildIds([]);
+        setPrtExtraChildIds([]);
         setPopup({
           open: true,
           title: 'Parent Account Created',
-          message: `Share Campus ID ${created.id} & Code ${created.password} for ${created.name} (linked to ${prtChildId}).`,
+          message: `Share User ID ${created.id} & Temporary Password ${created.password} for ${created.name} (linked to ${linkedIds.join(', ')}).`,
         });
       } catch (err) {
         setActionError(formatFirestoreErrorMessage(err));
@@ -836,7 +1140,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <div>
               <h2 className={TYPE.sectionTitle}>Add Parent Account</h2>
               <p className={TYPE.helper}>
-                Parent ID (PRT-00X) &amp; Activation Code (PRT-XXXX) are generated automatically
+                Parent ID (PRT-0001) &amp; strong temporary password are generated automatically
               </p>
             </div>
           </div>
@@ -868,6 +1172,25 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                   ))}
                   {students.length === 0 && <span className="text-xs text-[#64748B]">Enroll a student first</span>}
                 </div>
+                <label htmlFor="pr-prt-child" className={TYPE.label}>Primary Linked Student</label>
+                <select
+                  id="pr-prt-child"
+                  required
+                  disabled={students.length === 0}
+                  value={prtChildId}
+                  onChange={(e) => setPrtChildId(e.target.value)}
+                  className={CONTROLS.select}
+                >
+                  {students.length === 0 ? (
+                    <option value="">Enroll a student first</option>
+                  ) : (
+                    students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Child: {s.name} ({s.id})
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
               <div>
                 <label htmlFor="pr-prt-phone" className={TYPE.label}>Phone Number</label>
@@ -881,6 +1204,38 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
               </div>
             </div>
 
+            {students.length > 1 && (
+              <div>
+                <div className={TYPE.label}>Additional Siblings (Optional)</div>
+                <div className="flex flex-wrap gap-2 mt-1">
+                  {students
+                    .filter((s) => s.id !== prtChildId)
+                    .map((s) => {
+                      const checked = prtExtraChildIds.includes(s.id);
+                      return (
+                        <label
+                          key={s.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#0F2A44]/[0.1] bg-[#F6F8FB] text-xs text-[#0F2A44] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setPrtExtraChildIds((prev) => [...prev, s.id]);
+                              } else {
+                                setPrtExtraChildIds((prev) => prev.filter((id) => id !== s.id));
+                              }
+                            }}
+                          />
+                          <span>{s.name} ({s.id})</span>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
             {students.length === 0 && (
               <p className="text-xs text-[#B45309] font-medium">
                 Enroll at least one student first so the parent account can be linked to their child.
@@ -890,7 +1245,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <AutoCredentialBox
               userId={displayCreds.id}
               password={displayCreds.password}
-              label={createdPrt ? `Saved Parent Activation Code (${createdPrt.name})` : 'Auto-Generated Parent Credentials'}
+              label={createdPrt ? `Saved Parent Credentials (${createdPrt.name})` : 'Auto-Generated Parent Credentials'}
             />
 
             <div className="flex justify-end">
@@ -905,6 +1260,59 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
           </form>
         </div>
 
+        {editingMember?.role === UserRole.PARENT && (
+          <form onSubmit={handleSaveMemberEdit} className={`${SURFACES.card} ${cardPad} space-y-3 border-[#2563EB]/30`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className={TYPE.sectionTitle}>Edit Parent · {editingMember.id}</h3>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-xs font-medium text-[#64748B] hover:text-[#0F2A44] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div>
+              <label className={TYPE.label}>Parent / Guardian Name</label>
+              <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={CONTROLS.input} />
+            </div>
+            {students.length > 0 && (
+              <div>
+                <div className={TYPE.label}>Linked Students</div>
+                <div className="flex flex-wrap gap-2 mt-1">
+                  {students.map((s) => {
+                    const checked = editLinkedStudentIds.includes(s.id);
+                    return (
+                      <label
+                        key={s.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#0F2A44]/[0.1] bg-[#F6F8FB] text-xs text-[#0F2A44] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setEditLinkedStudentIds((prev) => [...prev, s.id]);
+                            } else {
+                              setEditLinkedStudentIds((prev) => prev.filter((id) => id !== s.id));
+                            }
+                          }}
+                        />
+                        <span>{s.name} ({s.id})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end">
+              <PressButton type="submit" disabled={busy} className={BUTTON_VARIANTS.primaryCompact}>
+                {busy ? 'Saving' : 'Save Changes'}
+              </PressButton>
+            </div>
+          </form>
+        )}
+
         <div className={`${SURFACES.card} ${cardPad}`}>
           <h3 className={`${TYPE.sectionTitle} mb-4`}>Registered Parents ({parents.length})</h3>
           {parents.length === 0 ? (
@@ -914,21 +1322,47 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
               {parents.map((p, idx) => {
-                const child = students.find((s) => s.id === p.linkedStudentId);
+                const linkedIds = p.linkedStudentIds?.length
+                  ? p.linkedStudentIds
+                  : p.linkedStudentId
+                    ? [p.linkedStudentId]
+                    : [];
+                const linkedText =
+                  linkedIds
+                    .map((id) => {
+                      const stu = students.find((s) => s.id === id);
+                      return stu ? `${stu.name} (${stu.id})` : id;
+                    })
+                    .join(', ') || '-';
+                const isSuspended = p.status === 'Suspended' || p.active === false;
+                const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                const statusMeta = getGeneralStatusMeta(statusLabel);
+                const StatusIcon = statusMeta.icon;
                 return (
-                  <StaggerListItem key={p.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                  <StaggerListItem key={p.id} index={idx} className="py-3 first:pt-0 last:pb-0 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-[#0F2A44] truncate">{p.name}</span>
                       <span className="font-mono text-xs font-semibold text-[#2563EB] shrink-0 tabular-nums">{p.id}</span>
                     </div>
-                    <div className="text-xs text-[#64748B]">
-                      Child: {child ? `${child.name} (${child.id})` : p.linkedStudentId || '-'}
-                    </div>
-                    <div className="flex items-center justify-between pt-1 text-xs">
-                      <span className="font-mono text-[#0F2A44]">
-                        Access: {formatMemberAccess(p.claimStatus, p.password)}
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                      <span className="truncate">Children: {linkedText}</span>
+                      <span className={`inline-flex items-center gap-1 font-medium shrink-0 ${statusMeta.badgeClass}`}>
+                        <StatusIcon className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                        <span>{statusLabel}</span>
                       </span>
-                      <span className="font-mono text-[#64748B] tabular-nums">{p.phone || '-'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="font-mono text-[#0F2A44] truncate">
+                        PW: {formatMemberAccess(p.mustChangePassword, p.password, p.claimStatus)}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onClick={() => openMemberEdit(p)} className={BUTTON_VARIANTS.outlineCompact}>
+                          Edit
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => handleToggleStatus(p.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                          {isSuspended ? 'Activate' : 'Suspend'}
+                        </button>
+                      </div>
                     </div>
                     <details className="mt-2 rounded-lg border border-slate-200 p-2">
                       <summary onClick={() => beginParentEdit(p)} className="cursor-pointer text-xs font-semibold text-[#2563EB]">Manage linked children</summary>
@@ -946,20 +1380,37 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                   <tr className="border-b border-[#0F2A44]/[0.08] text-xs font-medium text-[#64748B]">
                     <th scope="col" className="py-3 pr-4">Parent ID</th>
                     <th scope="col" className="py-3 px-4">Parent Name</th>
-                    <th scope="col" className="py-3 px-4">Linked Student</th>
-                    <th scope="col" className="py-3 px-4">Phone</th>
-                    <th scope="col" className="py-3 pl-4">Activation Code / Status</th>
+                    <th scope="col" className="py-3 px-4">Linked Student(s)</th>
+                    <th scope="col" className="py-3 px-4">Password</th>
+                    <th scope="col" className="py-3 px-4">Status</th>
+                    <th scope="col" className="py-3 pl-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
                   {parents.map((p) => {
-                    const child = students.find((s) => s.id === p.linkedStudentId);
+                    const linkedIds = p.linkedStudentIds?.length
+                      ? p.linkedStudentIds
+                      : p.linkedStudentId
+                        ? [p.linkedStudentId]
+                        : [];
+                    const linkedText =
+                      linkedIds
+                        .map((id) => {
+                          const stu = students.find((s) => s.id === id);
+                          return stu ? `${stu.name} (${stu.id})` : id;
+                        })
+                        .join(', ') || '-';
+                    const isSuspended = p.status === 'Suspended' || p.active === false;
+                    const statusLabel = isSuspended ? 'Suspended' : 'Active';
+                    const statusMeta = getGeneralStatusMeta(statusLabel);
+                    const StatusIcon = statusMeta.icon;
                     return (
                       <tr key={p.id}>
                         <td className="py-3 pr-4 font-mono font-semibold text-[#2563EB] tabular-nums">{p.id}</td>
                         <td className="py-3 px-4 font-semibold text-[#0F2A44]">{p.name}</td>
-                        <td className="py-3 px-4 text-[#475569]">
-                          {child ? `${child.name} (${child.id})` : p.linkedStudentId || '-'}
+                        <td className="py-3 px-4 text-[#475569]">{linkedText}</td>
+                        <td className="py-3 px-4 font-mono text-xs text-[#0F2A44]">
+                          {formatMemberAccess(p.mustChangePassword, p.password, p.claimStatus)}
                         </td>
                         <td className="py-3 px-4 text-[#64748B] font-mono text-xs tabular-nums">{p.phone || '-'}</td>
                         <td className="py-3 pl-4 font-mono text-[#0F2A44]">
@@ -969,6 +1420,22 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                             <div className="mt-2 space-y-1">{students.map((student) => <label key={student.id} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).includes(student.id)} onChange={(e) => setParentEditIds((prev) => { const current = prev[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : []); return { ...prev, [p.id]: e.target.checked ? [...current, student.id].slice(0, 6) : current.filter((id) => id !== student.id) }; })}/>{student.name}</label>)}</div>
                             <button type="button" disabled={busy || !(parentEditIds[p.id] || p.linkedStudentIds || (p.linkedStudentId ? [p.linkedStudentId] : [])).length} onClick={() => void saveParentLinks(p.id)} className={BUTTON_VARIANTS.primaryCompact + ' mt-2'}>Save</button>
                           </details>
+                        <td className="py-3 px-4">
+                          <span className={`inline-flex items-center gap-1 text-xs font-medium ${statusMeta.badgeClass}`}>
+                            <StatusIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                            <span>{statusLabel}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 pl-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button type="button" onClick={() => openMemberEdit(p)} className={BUTTON_VARIANTS.outlineCompact}>
+                              <Pencil className="w-3 h-3" strokeWidth={ICON_STROKE_WIDTH} />
+                              <span>Edit</span>
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => handleToggleStatus(p.id)} className={BUTTON_VARIANTS.outlineCompact}>
+                              {isSuspended ? 'Activate' : 'Suspend'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1239,13 +1706,162 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                 <StaggerListItem key={slot.id} index={idx} className={`${SURFACES.subCard} p-3.5`}>
                   <div className="flex items-center justify-between text-xs font-medium text-[#2563EB]">
                     <span>{slot.day} · Period {slot.period}</span>
-                    <span className="font-mono text-[#64748B] tabular-nums">{slot.time}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[#64748B] tabular-nums">{slot.time}</span>
+                      <button
+                        type="button"
+                        aria-label="Delete timetable slot"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await deleteTimetableSlot(slot.id);
+                          } catch (err) {
+                            setActionError(formatFirestoreErrorMessage(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="text-[#DC2626] hover:text-[#B91C1C] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                      </button>
+                    </div>
                   </div>
                   <div className="text-sm font-semibold text-[#0F2A44] mt-1">{slot.subject}</div>
                   <div className="text-xs text-[#64748B] mt-1">
                     {slot.teacherName} · {slot.room}
                   </div>
                 </StaggerListItem>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* SUBJECTS DIRECTORY */}
+        <div className={`${SURFACES.card} ${cardPad}`}>
+          <h3 className={`${TYPE.sectionTitle} mb-4 flex items-center gap-2`}>
+            <BookOpen className="w-5 h-5 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Campus Subjects ({subjects.length})</span>
+          </h3>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!subName.trim() || busy) return;
+              setActionError('');
+              setBusy(true);
+              try {
+                await addSubject({
+                  name: subName.trim(),
+                  code: subCode.trim(),
+                  className: subClassName || 'All Classes',
+                  teacherId: subTeacherId,
+                });
+                setSubName('');
+                setSubCode('');
+                setPopup({
+                  open: true,
+                  title: 'Subject Added',
+                  message: `${subName.trim()} added to curriculum.`,
+                });
+              } catch (err) {
+                setActionError(formatFirestoreErrorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className={`grid gap-2.5 mb-4 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-5 items-end'}`}
+          >
+            <div>
+              <label htmlFor="pr-sub-name" className={TYPE.label}>Subject Name</label>
+              <input
+                id="pr-sub-name"
+                required
+                value={subName}
+                onChange={(e) => setSubName(e.target.value)}
+                placeholder="Physics"
+                className={CONTROLS.input}
+              />
+            </div>
+            <div>
+              <label htmlFor="pr-sub-code" className={TYPE.label}>Code</label>
+              <input
+                id="pr-sub-code"
+                value={subCode}
+                onChange={(e) => setSubCode(e.target.value)}
+                placeholder="PHY-10"
+                className={CONTROLS.input}
+              />
+            </div>
+            <div>
+              <label htmlFor="pr-sub-class" className={TYPE.label}>Class</label>
+              <select
+                id="pr-sub-class"
+                value={subClassName}
+                onChange={(e) => setSubClassName(e.target.value)}
+                className={CONTROLS.select}
+              >
+                <option value="All Classes">All Classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.name}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="pr-sub-teacher" className={TYPE.label}>Lead Teacher</label>
+              <select
+                id="pr-sub-teacher"
+                value={subTeacherId}
+                onChange={(e) => setSubTeacherId(e.target.value)}
+                className={CONTROLS.select}
+              >
+                <option value="">Unassigned</option>
+                {teachers.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            </div>
+            <PressButton type="submit" disabled={busy} className={`w-full ${BUTTON_VARIANTS.outlineCompact} min-h-11`}>
+              <Plus className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+              <span>Add Subject</span>
+            </PressButton>
+          </form>
+
+          {subjects.length === 0 ? (
+            <div className={`${SURFACES.subCard} py-6 px-4 text-center text-xs text-[#64748B]`}>
+              No subjects added yet.
+            </div>
+          ) : (
+            <div className={`grid gap-2.5 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'}`}>
+              {subjects.map((sub) => (
+                <div key={sub.id} className={`${SURFACES.subCard} p-3 flex items-center justify-between gap-2`}>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#0F2A44] truncate">
+                      {sub.name} <span className="font-mono text-xs text-[#2563EB]">({sub.code})</span>
+                    </div>
+                    <div className="text-xs text-[#64748B] truncate">
+                      {sub.className || 'All Classes'} · {sub.teacherName || 'Unassigned'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Delete subject"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await deleteSubject(sub.id);
+                      } catch (err) {
+                        setActionError(formatFirestoreErrorMessage(err));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="text-[#DC2626] hover:text-[#B91C1C] p-1 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -1259,6 +1875,152 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   if (activePage === 'pr-academics') {
     return (
       <div className={isMobileView ? 'space-y-4' : 'space-y-6'}>
+        {errorBanner}
+        <div className={`${SURFACES.card} ${cardPad}`}>
+          <h2 className={`${TYPE.sectionTitle} mb-4 flex items-center gap-2`}>
+            <Calendar className="w-5 h-5 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Examinations Schedule ({exams.length})</span>
+          </h2>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!examName.trim() || !examSubject.trim() || busy) return;
+              setActionError('');
+              setBusy(true);
+              try {
+                await addExam({
+                  name: examName.trim(),
+                  className: examClassName || classes[0]?.name || 'General',
+                  subject: examSubject.trim(),
+                  examDate: examDate || todayIsoDate(),
+                  totalMarks: Number(examTotalMarks) || 100,
+                });
+                setExamName('');
+                setExamSubject('');
+                setPopup({
+                  open: true,
+                  title: 'Exam Scheduled',
+                  message: `${examName.trim()} (${examSubject.trim()}) added for ${examClassName || 'campus'}.`,
+                });
+              } catch (err) {
+                setActionError(formatFirestoreErrorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className={`grid gap-2.5 mb-4 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-6 items-end'}`}
+          >
+            <div className="sm:col-span-2">
+              <label htmlFor="pr-exm-name" className={TYPE.label}>Exam Title</label>
+              <input
+                id="pr-exm-name"
+                required
+                value={examName}
+                onChange={(e) => setExamName(e.target.value)}
+                placeholder="Mid-Term 2026"
+                className={CONTROLS.input}
+              />
+            </div>
+            <div>
+              <label htmlFor="pr-exm-class" className={TYPE.label}>Class</label>
+              <select
+                id="pr-exm-class"
+                value={examClassName}
+                onChange={(e) => setExamClassName(e.target.value)}
+                className={CONTROLS.select}
+              >
+                {classes.length === 0 ? (
+                  <option value="General">General</option>
+                ) : (
+                  classes.map((c) => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="pr-exm-sub" className={TYPE.label}>Subject</label>
+              <input
+                id="pr-exm-sub"
+                required
+                value={examSubject}
+                onChange={(e) => setExamSubject(e.target.value)}
+                placeholder="Mathematics"
+                className={CONTROLS.input}
+              />
+            </div>
+            <div>
+              <label htmlFor="pr-exm-date" className={TYPE.label}>Date &amp; Max</label>
+              <div className="flex gap-1.5">
+                <input
+                  id="pr-exm-date"
+                  type="date"
+                  value={examDate}
+                  onChange={(e) => setExamDate(e.target.value)}
+                  className={`${CONTROLS.input} flex-1 text-xs`}
+                />
+                <input
+                  type="number"
+                  min={10}
+                  max={1000}
+                  value={examTotalMarks}
+                  onChange={(e) => setExamTotalMarks(Number(e.target.value))}
+                  aria-label="Total marks"
+                  className={`${CONTROLS.input} w-16 font-mono text-center`}
+                />
+              </div>
+            </div>
+            <PressButton type="submit" disabled={busy} className={`w-full ${BUTTON_VARIANTS.primary}`}>
+              <Plus className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+              <span>Add Exam</span>
+            </PressButton>
+          </form>
+
+          {exams.length === 0 ? (
+            <div className={`${SURFACES.subCard} py-6 px-4 text-center text-xs text-[#64748B]`}>
+              No exams scheduled yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {exams.map((ex) => {
+                const statusMeta = getGeneralStatusMeta(ex.status === 'Completed' ? 'Paid' : 'Pending');
+                return (
+                  <div key={ex.id} className={`${SURFACES.subCard} p-3 flex flex-wrap items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#0F2A44]">
+                        {ex.name} · {ex.subject}
+                      </div>
+                      <div className="text-xs text-[#64748B] tabular-nums">
+                        {ex.className} · {ex.examDate} · Total {ex.totalMarks} marks
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs font-medium ${statusMeta.badgeClass}`}>{ex.status}</span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleExamStatus(ex.id)}
+                        className={BUTTON_VARIANTS.outlineCompact}
+                      >
+                        {ex.status === 'Scheduled' ? 'Mark Completed' : 'Reopen'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Delete exam"
+                        disabled={busy}
+                        onClick={() => deleteExam(ex.id)}
+                        className="text-[#DC2626] hover:text-[#B91C1C] p-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className={`${SURFACES.card} ${cardPad}`}>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className={`${TYPE.sectionTitle} flex items-center gap-2`}>
@@ -1400,6 +2162,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             </div>
           )}
         </div>
+        <SuccessPopup open={popup.open} title={popup.title} message={popup.message} onClose={() => setPopup({ ...popup, open: false })} />
       </div>
     );
   }
@@ -1631,7 +2394,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             </div>
           ) : isMobileView ? (
             <div className="divide-y divide-[#0F2A44]/[0.08]">
-              {fees.map((f, idx) => {
+              {fees.slice(0, feesLimit).map((f, idx) => {
                 const feeMeta = getGeneralStatusMeta(f.status);
                 const FeeIcon = feeMeta.icon;
                 return (
@@ -1683,7 +2446,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0F2A44]/[0.06] text-sm">
-                  {fees.map((f) => {
+                  {fees.slice(0, feesLimit).map((f) => {
                     const feeMeta = getGeneralStatusMeta(f.status);
                     const FeeIcon = feeMeta.icon;
                     return (
@@ -1721,6 +2484,18 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {fees.length > feesLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setFeesLimit((prev) => prev + 25)}
+                className={BUTTON_VARIANTS.outlineCompact}
+              >
+                Show more (+25)
+              </button>
             </div>
           )}
         </div>
@@ -1770,8 +2545,12 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
         setResetBox(res);
         setPopup({
           open: true,
-          title: 'Activation Code Re-issued',
-          message: `New activation code ${res.newPassword} issued for ${res.userId}.`,
+          title: res.requiresBlazeAdminSdk
+            ? 'Password Reset Requires Blaze Admin SDK'
+            : 'Temporary Password Retrieved',
+          message:
+            res.message ||
+            `Temporary password ${res.newPassword} is active for ${res.userId}.`,
         });
       }
     } catch (err) {
@@ -1791,8 +2570,12 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
         setResetBox(res);
         setPopup({
           open: true,
-          title: 'Activation Code Re-issued',
-          message: `Share ${res.newPassword} with ${res.userId} to re-link their account.`,
+          title: res.requiresBlazeAdminSdk
+            ? 'Password Reset Notice'
+            : 'Temporary Password Retrieved',
+          message:
+            res.message ||
+            `Share temporary password ${res.newPassword} with ${res.userId} for first login.`,
         });
       }
     } catch (err) {
@@ -1805,12 +2588,27 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
   return (
     <div className={isMobileView ? 'space-y-4' : 'space-y-6'}>
       {errorBanner}
-      {resetBox && (
+      {resetBox && resetBox.newPassword && !resetBox.requiresBlazeAdminSdk && (
         <AutoCredentialBox
           userId={resetBox.userId}
           password={resetBox.newPassword}
-          label={`Reset Activation Code Issued for ${resetBox.userId}`}
+          label={`Initial Temporary Password for ${resetBox.userId}`}
         />
+      )}
+
+      {resetBox && (!resetBox.newPassword || resetBox.requiresBlazeAdminSdk) && (
+        <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" strokeWidth={ICON_STROKE_WIDTH} />
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-[#0F2A44]">
+              Credential Lookup: {resetBox.userId}
+            </div>
+            <p className="text-xs text-[#475569] mt-1 leading-relaxed">
+              {resetBox.message ||
+                'This account has already changed its password. Direct server-side reset requires deploying the Blaze-plan Cloud Function (adminResetUserPassword).'}
+            </p>
+          </div>
+        </div>
       )}
 
       <div className={`grid gap-4 ${isMobileView ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2 gap-6'}`}>
@@ -1820,7 +2618,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
             <span>Password Reset Requests</span>
           </h2>
           <p className={`${TYPE.helper} mb-4`}>
-            Principal authority to issue new activation codes for Teachers, Students &amp; Parents
+            Resolve reset requests, view unclaimed temporary passwords, or trigger Blaze Admin reset when deployed
           </p>
 
           {principalResets.length === 0 ? (
@@ -1844,7 +2642,7 @@ export const PrincipalPages: React.FC<PrincipalPagesProps> = ({
                       onClick={() => handleApproveReset(req.id)}
                       className={`${isMobileView ? 'w-full' : ''} ${BUTTON_VARIANTS.primaryCompact}`}
                     >
-                      Re-issue Code
+                      Resolve Reset
                     </PressButton>
                   ) : (
                     <span className="text-xs font-mono font-medium text-[#15803D]">

@@ -37,13 +37,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             >
               Walkthrough
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('signup')}
-              className="hover:text-[#0F2A44] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Register School
-            </button>
           </nav>
 
           <div className="shrink-0">
@@ -84,10 +77,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
 
               <PressButton
                 type="button"
-                onClick={() => onNavigate('signup')}
+                onClick={() => onNavigate('onboarding')}
                 className={BUTTON_VARIANTS.outline}
               >
-                <span>Register Your School</span>
+                <span>View Walkthrough</span>
               </PressButton>
             </div>
 
@@ -223,8 +216,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             <button type="button" onClick={() => onNavigate('login')} className="hover:text-[#0F2A44] cursor-pointer py-1">
               Login
             </button>
-            <button type="button" onClick={() => onNavigate('signup')} className="hover:text-[#0F2A44] cursor-pointer py-1">
-              School Signup
+            <button type="button" onClick={() => onNavigate('onboarding')} className="hover:text-[#0F2A44] cursor-pointer py-1">
+              Walkthrough
             </button>
             <button type="button" onClick={() => onNavigate('forgot')} className="hover:text-[#0F2A44] cursor-pointer py-1">
               Forgot Password

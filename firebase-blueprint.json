@@ -207,6 +207,42 @@
         "createdAt",
         "updatedAt"
       ]
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^(SUP|PRI|TCH|STD|PRT)-[0-9]{3,6}$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "PRINCIPAL", "TEACHER", "STUDENT", "PARENT"] },
+        "schoolId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "principalUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "active": { "type": "boolean" },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "assignedClasses": { "type": "array" },
+        "className": { "type": "string", "maxLength": 64 },
+        "sectionName": { "type": "string", "maxLength": 32 },
+        "rollNumber": { "type": "string", "maxLength": 32 },
+        "attendancePercent": { "type": "number" },
+        "linkedStudentId": { "type": "string", "maxLength": 32 },
+        "linkedStudentIds": { "type": "array" },
+        "mustChangePassword": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "id", "name", "role", "schoolId", "status", "createdAt", "updatedAt"]
+    },
+    "AuthLookup": {
+      "title": "AuthLookup",
+      "description": "Internal User ID to synthetic auth email resolver for ID+Password login without public PII exposure.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^(SUP|PRI|TCH|STD|PRT)-[0-9]{3,6}$" },
+        "authEmail": { "type": "string", "minLength": 6, "maxLength": 160 },
+        "schoolId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "PRINCIPAL", "TEACHER", "STUDENT", "PARENT"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authEmail", "schoolId", "role", "active", "updatedAt"]
     },
     "UserPrivatePII": {
       "title": "UserPrivatePII",
@@ -1954,6 +1990,11 @@
           "type": "string",
           "format": "date-time"
         }
+        "schoolId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "feedType": { "type": "string", "enum": ["notices", "timetable", "homework", "classes", "subjects", "exams"] },
+        "items": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "schoolId",
@@ -2219,6 +2260,10 @@
         "$ref": "#/entities/UserPrivatePII"
       },
       "description": "Isolated user PII (email, phone, address)."
+    },
+    "/authLookup/{lookupId}": {
+      "schema": { "$ref": "#/entities/AuthLookup" },
+      "description": "User ID to internal login email resolver (get-only, list disabled)."
     },
     "/enrollments/{memberCode}": {
       "schema": {

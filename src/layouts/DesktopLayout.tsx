@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut, KeyRound, Menu, X, Smartphone } from 'lucide-react';
+import { LogOut, KeyRound, Menu, X, Smartphone, Fingerprint, Lock } from 'lucide-react';
 import { ApnaSchoolLogo } from '../components/ApnaSchoolLogo';
 import { PageTransition, PressButton } from '../components/MotionPrimitives';
 import { BUTTON_VARIANTS, ICON_STROKE_WIDTH } from '../theme/designTokens';
@@ -22,6 +22,8 @@ interface DesktopLayoutProps {
   onSelectPage: (pageId: string) => void;
   onSwitchToMobile?: () => void;
   onChangePassword: () => void;
+  onOpenBiometric?: () => void;
+  onLockApp?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -35,6 +37,8 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
   onSelectPage,
   onSwitchToMobile,
   onChangePassword,
+  onOpenBiometric,
+  onLockApp,
   onLogout,
   children,
 }) => {
@@ -131,6 +135,26 @@ export const DesktopLayout: React.FC<DesktopLayoutProps> = ({
           >
             <Smartphone className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Mobile App View</span>
+          </button>
+        )}
+        {onOpenBiometric && (
+          <button
+            type="button"
+            onClick={onOpenBiometric}
+            className={`w-full ${BUTTON_VARIANTS.ghost} justify-start px-3`}
+          >
+            <Fingerprint className="w-4 h-4 text-[#2563EB]" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Fingerprint Security</span>
+          </button>
+        )}
+        {onLockApp && (
+          <button
+            type="button"
+            onClick={onLockApp}
+            className={`w-full ${BUTTON_VARIANTS.ghost} justify-start px-3`}
+          >
+            <Lock className="w-4 h-4 text-[#0F2A44]" strokeWidth={ICON_STROKE_WIDTH} />
+            <span>Lock App Now</span>
           </button>
         )}
         <button

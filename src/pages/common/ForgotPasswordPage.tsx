@@ -20,7 +20,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   onNavigate,
 }) => {
   const { firebaseUser, sendPasswordReset, submitResetRequest } = useSchool();
-  const [tab, setTab] = useState<'email' | 'campus'>('email');
+  const [tab, setTab] = useState<'campus' | 'email'>('campus');
   const [email, setEmail] = useState('');
   const [userId, setUserId] = useState('');
   const [reason, setReason] = useState('');
@@ -31,13 +31,13 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   const detectedRole = detectRoleFromId(userId);
   const authorityText =
     detectedRole === UserRole.PRINCIPAL
-      ? 'Super Admin issues fresh Principal activation codes'
-      : 'Your School Principal issues fresh Teacher, Student & Parent codes';
+      ? 'Super Admin manages Principal account resets'
+      : 'Your School Principal manages Teacher, Student & Parent account resets';
 
   const handleEmailReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) {
-      setError('Enter the email address associated with your ApnaSchool account.');
+      setError('Enter the Super Admin email address.');
       return;
     }
     setSubmitting(true);
@@ -50,7 +50,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
     }
     setSuccessPopup({
       title: 'Reset Email Sent',
-      message: `Check ${email.trim()} for your Firebase password reset link.`,
+      message: `Check ${email.trim()} for your password reset link.`,
     });
     setEmail('');
   };
@@ -58,7 +58,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   const handleCampusReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userId.trim()) {
-      setError('Enter your Campus ID (STD-001, TCH-001, PRT-001, or PRI-001).');
+      setError('Enter your User ID (STD-0001, TCH-0001, PRT-0001, or PRI-0001).');
       return;
     }
     setSubmitting(true);
@@ -99,24 +99,12 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
           <div>
             <h1 className="text-xl font-semibold text-[#0F2A44]">Account Recovery</h1>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Reset your account password or request a fresh campus activation code
+              Request password assistance from your School Principal or Super Admin
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFF3F8] rounded-lg mb-5">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('email');
-              setError('');
-            }}
-            className={`min-h-9 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'email' ? 'bg-white text-[#0F2A44] font-semibold shadow-xs' : 'text-[#475569] hover:text-[#0F2A44]'
-            }`}
-          >
-            Email Reset Link
-          </button>
           <button
             type="button"
             onClick={() => {
@@ -127,17 +115,84 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
               tab === 'campus' ? 'bg-white text-[#0F2A44] font-semibold shadow-xs' : 'text-[#475569] hover:text-[#0F2A44]'
             }`}
           >
-            Campus Code Request
+            Campus ID Help
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('email');
+              setError('');
+            }}
+            className={`min-h-9 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              tab === 'email' ? 'bg-white text-[#0F2A44] font-semibold shadow-xs' : 'text-[#475569] hover:text-[#0F2A44]'
+            }`}
+          >
+            Super Admin Email
           </button>
         </div>
 
-        {tab === 'email' ? (
+        {tab === 'campus' ? (
+          <form onSubmit={handleCampusReset} className="space-y-4">
+            <div className={`${SURFACES.subCard} p-3.5 text-xs text-[#475569] leading-relaxed`}>
+              Teachers, Students, and Parents receive User IDs and passwords directly from their School Principal. If you forgot your password, contact your School Principal (or Super Admin for Principals) to issue a reset.
+            </div>
+
+            {firebaseUser ? (
+              <>
+                <div>
+                  <label htmlFor="forgot-user-id" className={TYPE.label}>Your User ID</label>
+                  <input
+                    id="forgot-user-id"
+                    value={userId}
+                    onChange={(e) => {
+                      setUserId(e.target.value.toUpperCase());
+                      setError('');
+                    }}
+                    placeholder="STD-0001 or TCH-0001"
+                    className={`${CONTROLS.input} font-mono`}
+                  />
+                  {userId.trim().length >= 3 && (
+                    <p className="text-xs font-medium text-[#2563EB] mt-1.5">{authorityText}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="forgot-reason" className={TYPE.label}>Reason / Note</label>
+                  <textarea
+                    id="forgot-reason"
+                    rows={3}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Optional note (e.g. Forgot password after device change)"
+                    className={CONTROLS.textarea}
+                  />
+                </div>
+
+                {error && (
+                  <p role="alert" className="text-xs font-medium text-[#DC2626]">{error}</p>
+                )}
+
+                <PressButton
+                  type="submit"
+                  disabled={submitting}
+                  className={`w-full ${BUTTON_VARIANTS.primary}`}
+                >
+                  {submitting ? 'Submitting' : 'Submit Reset Request'}
+                </PressButton>
+              </>
+            ) : (
+              <div className="rounded-lg bg-[#FFFBEB] border border-[#FDE68A] p-3.5 text-xs text-[#92400E] leading-relaxed">
+                Signed-out users cannot submit unverified reset tickets directly. Please visit or call your School Office with your User ID (<span className="font-mono font-semibold">TCH / STD / PRT</span>) or contact your Super Admin (<span className="font-mono font-semibold">PRI</span>).
+              </div>
+            )}
+          </form>
+        ) : (
           <form onSubmit={handleEmailReset} className="space-y-4">
             <div className={`${SURFACES.subCard} p-3.5 text-xs text-[#475569] leading-relaxed`}>
-              Enter your registered email address and Firebase Authentication will send a secure password reset link.
+              For the platform Super Admin email account only: enter your registered Super Admin email to receive a password reset link.
             </div>
             <div>
-              <label htmlFor="forgot-email" className={TYPE.label}>Registered Email</label>
+              <label htmlFor="forgot-email" className={TYPE.label}>Super Admin Email</label>
               <input
                 id="forgot-email"
                 type="email"
@@ -147,7 +202,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                   setEmail(e.target.value);
                   setError('');
                 }}
-                placeholder="name@school.edu"
+                placeholder="admin@school.edu"
                 className={CONTROLS.input}
               />
             </div>
@@ -163,59 +218,6 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
             >
               <Mail className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
               <span>{submitting ? 'Sending' : 'Send Reset Email'}</span>
-            </PressButton>
-          </form>
-        ) : (
-          <form onSubmit={handleCampusReset} className="space-y-4">
-            <div className={`${SURFACES.subCard} p-3.5 text-xs text-[#475569] leading-relaxed`}>
-              Need a new campus activation code? Sign in and submit your ID to route the request to your <span className="font-semibold text-[#0F2A44]">Principal</span> or <span className="font-semibold text-[#0F2A44]">Super Admin</span>.
-            </div>
-
-            {!firebaseUser && (
-              <div className="rounded-lg bg-[#FFFBEB] p-3 text-xs text-[#B45309] font-medium">
-                Sign in with Google or email first so your campus request can be verified and routed securely.
-              </div>
-            )}
-
-            <div>
-              <label htmlFor="forgot-user-id" className={TYPE.label}>Your Campus ID</label>
-              <input
-                id="forgot-user-id"
-                value={userId}
-                onChange={(e) => {
-                  setUserId(e.target.value.toUpperCase());
-                  setError('');
-                }}
-                placeholder="STD-001 or TCH-001"
-                className={`${CONTROLS.input} font-mono`}
-              />
-              {userId.trim().length >= 3 && (
-                <p className="text-xs font-medium text-[#2563EB] mt-1.5">{authorityText}</p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="forgot-reason" className={TYPE.label}>Reason / Note</label>
-              <textarea
-                id="forgot-reason"
-                rows={3}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Optional note (Changed mobile device)"
-                className={CONTROLS.textarea}
-              />
-            </div>
-
-            {error && (
-              <p role="alert" className="text-xs font-medium text-[#DC2626]">{error}</p>
-            )}
-
-            <PressButton
-              type="submit"
-              disabled={submitting || !firebaseUser}
-              className={`w-full ${BUTTON_VARIANTS.primary}`}
-            >
-              {submitting ? 'Submitting' : 'Send Reset Request'}
             </PressButton>
           </form>
         )}

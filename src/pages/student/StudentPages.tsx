@@ -25,6 +25,7 @@ import {
   ATTENDANCE_STATUS_META,
   ATTENDANCE_STATUS_ORDER,
   BUTTON_VARIANTS,
+  getGeneralStatusMeta,
   ICON_STROKE_WIDTH,
   SEMANTIC_BADGES,
   SURFACES,
@@ -92,6 +93,7 @@ export const StudentPages: React.FC<StudentPagesProps> = ({
     homework,
     timetable,
     marks,
+    fees,
     notices,
     toggleHomeworkComplete,
     updateUserAvatar,
@@ -101,6 +103,7 @@ export const StudentPages: React.FC<StudentPagesProps> = ({
   const myClass = currentUser?.className || '';
   const myHomework = myClass ? homework.filter((h) => h.className === myClass) : homework;
   const myMarks = marks.filter((m) => m.studentId === studentId);
+  const myFees = fees.filter((f) => !studentId || f.studentId === studentId);
 
   // Real attendance % computed from logged records (0% if no attendance logged yet)
   const myAttendancePct = useMemo(() => {
@@ -250,8 +253,47 @@ export const StudentPages: React.FC<StudentPagesProps> = ({
         </div>
 
         <div className={`${SURFACES.card} p-4`}>
+          <div className="flex items-center justify-between mb-3">
+            <h3 className={TYPE.cardTitle}>Fee Challans</h3>
+            <span className="text-xs font-medium text-[#64748B] tabular-nums">
+              {myFees.filter((f) => f.status !== 'Paid').length} Due
+            </span>
+          </div>
+          {myFees.length === 0 ? (
+            <div className={`${SURFACES.subCard} p-4 text-center text-xs text-[#64748B]`}>
+              No fee challans issued yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {myFees.slice(0, 3).map((fee, idx) => {
+                const feeMeta = getGeneralStatusMeta(fee.status);
+                const FeeIcon = feeMeta.icon;
+                return (
+                  <StaggerListItem
+                    key={fee.id}
+                    index={idx}
+                    className={`${SURFACES.subCard} p-3 flex items-center justify-between gap-3`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#0F2A44] truncate">{fee.month}</div>
+                      <div className="text-xs text-[#64748B] font-mono tabular-nums">
+                        PKR {fee.amount.toLocaleString()} · Due {fee.dueDate}
+                      </div>
+                    </div>
+                    <span className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 ${feeMeta.badgeClass}`}>
+                      <FeeIcon className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                      <span>{fee.status}</span>
+                    </span>
+                  </StaggerListItem>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className={`${SURFACES.card} p-4`}>
           <div className="flex items-center justify-between mb-2">
-            <h3 className={TYPE.cardTitle}>School Notice</h3>
+            <h3 className={TYPE.cardTitle}>School Notices</h3>
             <button
               type="button"
               onClick={() => onNavigate('st-timetable')}
@@ -265,12 +307,17 @@ export const StudentPages: React.FC<StudentPagesProps> = ({
               No school notices published yet.
             </div>
           ) : (
-            notices.slice(0, 1).map((n) => (
-              <div key={n.id} className={`${SURFACES.subCard} p-3`}>
-                <div className="text-xs font-semibold text-[#0F2A44]">{n.title}</div>
-                <p className="text-xs text-[#475569] mt-1">{n.body}</p>
-              </div>
-            ))
+            <div className="space-y-2">
+              {notices.slice(0, 3).map((n) => (
+                <div key={n.id} className={`${SURFACES.subCard} p-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#0F2A44]">{n.title}</div>
+                    <span className="text-[11px] font-mono text-[#64748B] shrink-0">{n.date}</span>
+                  </div>
+                  <p className="text-xs text-[#475569] mt-1">{n.body}</p>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>
