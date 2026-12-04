@@ -116,14 +116,38 @@ npm run build
 npx eslint firestore.rules
 npx tsx firestore.rules.test.ts
 
-# Deploy Firestore rules, indexes, Storage rules, and Firebase Hosting
+# Deploy Cloud Functions, Firestore rules, Storage rules, and Firebase Hosting
 firebase login
-firebase deploy --only firestore,storage,hosting
+firebase deploy --only functions,firestore,storage,hosting
 ```
 
 ---
 
-## 6. Mobile Packaging (Android & iOS via Capacitor)
+## 6. Android APK Distribution
+
+The Super Admin dashboard includes an App Distribution page. APK binaries are stored in the
+existing Firebase Storage bucket at `apkReleases/{releaseId}.apk`; release metadata and
+server-computed SHA-256 checksums are stored in the existing named Firestore database. Public
+release metadata lives in `appReleases`; storage paths and uploader UIDs are kept separately in
+the server-only `appReleaseFiles` collection.
+Only the three bootstrapped, verified Super Admin emails in `storage.rules` can upload. Keep
+that list aligned with the server allowlist in `functions/index.js` if authorized admins change.
+
+Publishing and removal are performed by authenticated Firebase callable functions, which verify
+the caller's active Super Admin profile and the uploaded object's ownership and metadata. Public
+download pages use `/download?release={id}`. The `/api/apk-release` endpoint returns only published
+release metadata; `/api/apk-download` streams the APK and records a download only after the response
+finishes. Download event records contain the release/version and server timestamp, not IP addresses
+or device identifiers.
+
+Set `VITE_PUBLIC_APP_URL` to the canonical HTTPS origin used by Firebase Hosting before building
+for a custom domain. The default is the project's stable `https://effective-quanta-r91ww.web.app`
+Hosting domain; generated links never use a development server URL. Deploy the Functions together
+with Storage rules and Hosting rewrites for these endpoints. Cloud Functions deployment requires
+Firebase billing/Blaze; deployment and storage of a real APK require explicit production approval.
+No APK signing key or private storage credential belongs in this project.
+
+## 7. Mobile Packaging (Android & iOS via Capacitor)
 
 The Teacher, Student, and Parent portals already render inside `MobileAppLayout` (native bottom tabs, mobile headers, and touch-safe controls), and Super Admin / Principal support instant Web <-> Mobile switching. To package as native apps:
 

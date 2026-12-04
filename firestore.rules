@@ -1393,5 +1393,18 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow delete: if false;
     }
+
+    match /appReleases/{releaseId} {
+      allow get: if isValidId(releaseId) && (
+        isSuperAdmin() || existing().status == 'published'
+      );
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /appDistribution/{documentId} {
+      allow get: if documentId == 'current';
+      allow list, create, update, delete: if false;
+    }
   }
 }

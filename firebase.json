@@ -1,4 +1,17 @@
 {
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log"
+      ],
+      "runtime": "nodejs20"
+    }
+  ],
   "firestore": [
     {
       "database": "ai-studio-apnaschool-0e127bcd-a027-48b1-890c-b173e60fabea",
@@ -17,6 +30,20 @@
       "**/node_modules/**"
     ],
     "rewrites": [
+      {
+        "source": "/api/apk-release",
+        "function": {
+          "functionId": "getApkRelease",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/api/apk-download",
+        "function": {
+          "functionId": "downloadApk",
+          "region": "us-central1"
+        }
+      },
       {
         "source": "**",
         "destination": "/index.html"

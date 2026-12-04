@@ -23,6 +23,7 @@ export type SuperAdminPage =
   | 'sa-resets'
   | 'sa-announcements'
   | 'sa-logs'
+  | 'sa-apk'
   | 'sa-settings';
 
 export type PrincipalPage =

@@ -10,6 +10,10 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
 } from 'firebase/firestore';
 import {
   getDownloadURL,
@@ -83,7 +87,27 @@ export function getSuperAdminCodeForEmail(email?: string | null): string {
 
 const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(resolvedConfig);
 
-export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
+function createDb(): Firestore {
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        FIRESTORE_DATABASE_ID
+      );
+    } catch {
+      // Fallback if Firestore was already initialized (e.g. HMR)
+      return getFirestore(app, FIRESTORE_DATABASE_ID);
+    }
+  }
+  return getFirestore(app, FIRESTORE_DATABASE_ID);
+}
+
+export const db = createDb();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 

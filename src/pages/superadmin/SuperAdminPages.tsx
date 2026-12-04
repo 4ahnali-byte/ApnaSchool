@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Fingerprint,
 } from 'lucide-react';
+import { ApkManagementPage } from './ApkManagementPage';
 import { formatFirestoreErrorMessage } from '../../lib/firebase';
 import { PasswordResetResult, useSchool } from '../../context/SchoolContext';
 import {
@@ -1274,6 +1275,10 @@ export const SuperAdminPages: React.FC<SuperAdminPagesProps> = ({
         )}
       </div>
     );
+  }
+
+  if (activePage === 'sa-apk') {
+    return <ApkManagementPage isMobileView={isMobileView} />;
   }
 
   // 8. PLATFORM SETTINGS

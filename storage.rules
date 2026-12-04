@@ -26,5 +26,24 @@ service firebase.storage {
           request.resource.contentType.matches('text/.*')
         );
     }
+
+    // APK uploads are write-once and limited to the currently bootstrapped,
+    // verified Super Admin accounts. Public downloads are streamed by Functions.
+    match /apkReleases/{fileName} {
+      allow read: if false;
+      allow create: if request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email in [
+          'fazianali793@gmail.com',
+          'adilzafar4166@gmail.com',
+          'fa7289480@gmail.com'
+        ] &&
+        fileName.matches('^[a-fA-F0-9-]{36}\\.apk$') &&
+        request.resource.size > 0 &&
+        request.resource.size <= 524288000 &&
+        request.resource.contentType == 'application/vnd.android.package-archive' &&
+        request.resource.metadata.uploadedByUid == request.auth.uid;
+      allow update, delete: if false;
+    }
   }
 }
